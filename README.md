@@ -21,14 +21,14 @@ A local [Model Context Protocol](https://modelcontextprotocol.io/) server for wo
 
 ## Configuration reference
 
-The server reads `config.yaml` from the directory specified by `MCP_ODOO_RC`. If unset, it uses `~/.config/mcp-odoo`:
+The server reads the config file specified by `MCP_ODOO_RC`. If unset, it uses `~/.config/mcp-odoo/config.yaml`:
 
 ```text
-$MCP_ODOO_RC/config.yaml
+$MCP_ODOO_RC
 $HOME/.config/mcp-odoo/config.yaml  # when MCP_ODOO_RC is unset
 ```
 
-Set `MCP_ODOO_RC` to use a different directory. A configured database is used as the default. For local development, omit `database` to select a database separately on each operation; the configured username and API key are then used to authenticate against the selected database.
+Set `MCP_ODOO_RC` to the full path of a different config file. A configured database is used as the default. For local development, omit `database` to select a database separately on each operation; the configured username and API key are then used to authenticate against the selected database.
 
 **Connection**
 
@@ -41,7 +41,7 @@ Set `MCP_ODOO_RC` to use a different directory. A configured database is used as
 **Tool access**
 
 - `whitelist` *(required)* — list of tools to expose. It may be empty. Available built-in names are `read_messages`, `post_message`, `schedule_activity`, `archive_records`, `search_records`, `read_record`, `create_record`, `update_record`, `delete_record`, and `exec`. It may also contain a registered Odoo method key such as `sale.order.action_confirm`.
-- `registry` *(optional)* — list of method registry YAML file paths. If omitted, the bundled `registry/<version>.yaml` is used. If supplied, the listed files are merged and replace that default; include the bundled file if you want its methods too. Relative paths are resolved beside `config.yaml` first, then from the application root. Absolute paths are supported for mounted registry files.
+- `registry` *(optional)* — list of method registry YAML file paths. If omitted, the bundled `registry/<version>.yaml` is used. If supplied, the listed files are merged and replace that default; include the bundled file if you want its methods too. Relative paths are resolved beside the config file first, then from the application root. Absolute paths are supported for mounted registry files.
 - `config_info`, `list_models`, and `get_model_fields` are always available and do not need to be listed.
 - Resource reads are allowed only when their corresponding `read_messages`, `search_records`, or `read_record` tool is whitelisted.
 
@@ -140,7 +140,7 @@ With `config.yaml` at the default path, start the stdio server with:
 .venv/bin/python -m mcp_odoo
 ```
 
-For a different config directory, set `MCP_ODOO_RC` before starting the process.
+For a different config file, set `MCP_ODOO_RC` to its full path before starting the process.
 
 ## Using with OpenCode (Docker)
 
@@ -163,7 +163,7 @@ For a different config directory, set `MCP_ODOO_RC` before starting the process.
             "docker", "run", "-i", "--rm",
             "-v", "/home/<you>/.config/mcp-odoo:/config:ro",
             "-v", "/home/<you>/odoo-methods:/registries:ro",
-            "-e", "MCP_ODOO_RC=/config",
+            "-e", "MCP_ODOO_RC=/config/config.yaml",
            "mcp-odoo"
          ]
        }
@@ -189,7 +189,7 @@ Build the Docker image as described in [Using with OpenCode](#using-with-opencod
         "run", "-i", "--rm",
         "-v", "/home/<you>/.config/mcp-odoo:/config:ro",
         "-v", "/home/<you>/odoo-methods:/registries:ro",
-        "-e", "MCP_ODOO_RC=/config",
+        "-e", "MCP_ODOO_RC=/config/config.yaml",
         "mcp-odoo"
       ]
     }

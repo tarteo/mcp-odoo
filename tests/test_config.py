@@ -1,8 +1,10 @@
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from mcp_odoo.config import ConfigError, parse_config
+from mcp_odoo.config import ConfigError, config_path, load_config, parse_config
 
 
 class ConfigTests(unittest.TestCase):
@@ -18,6 +20,34 @@ class ConfigTests(unittest.TestCase):
 
     def parse(self, overrides: dict | None = None) -> object:
         return parse_config({**self.instance, **(overrides or {})}, Path("/tmp/config.yaml"))
+
+    def test_mcp_odoo_rc_is_the_config_file_path(self) -> None:
+        with TemporaryDirectory() as directory:
+            config_file = Path(directory) / "odoo.yaml"
+            config_file.write_text(
+                """url: https://odoo.example.com
+username: mcp-user
+api_key: secret
+version: "18.0"
+whitelist: []
+""",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"MCP_ODOO_RC": str(config_file)}):
+                config = load_config()
+
+        self.assertEqual(config.path, config_file)
+        self.assertEqual(config.instance.url, "https://odoo.example.com")
+
+    def test_default_config_path_when_mcp_odoo_rc_is_unset(self) -> None:
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("mcp_odoo.config.Path.home", return_value=Path("/home/test")),
+        ):
+            self.assertEqual(
+                config_path(),
+                Path("/home/test/.config/mcp-odoo/config.yaml"),
+            )
 
     def test_requires_supported_explicit_version(self) -> None:
         invalid = dict(self.instance)

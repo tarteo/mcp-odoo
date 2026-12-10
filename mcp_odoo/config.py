@@ -54,13 +54,11 @@ class Config:
     method_registry: Mapping[str, MethodSpec]
 
 
-def config_dir() -> Path:
-    base = os.environ.get("MCP_ODOO_RC")
-    return Path(base).expanduser() if base else Path.home() / ".config" / "mcp-odoo"
-
-
 def config_path() -> Path:
-    return config_dir() / "config.yaml"
+    configured_path = os.environ.get("MCP_ODOO_RC")
+    if configured_path:
+        return Path(configured_path).expanduser()
+    return Path.home() / ".config" / "mcp-odoo" / "config.yaml"
 
 
 def _mapping(value: object, name: str) -> dict:
