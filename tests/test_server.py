@@ -72,6 +72,33 @@ class ServerTests(unittest.TestCase):
             "sale.order", "action_confirm", [7, 8], {}, database="staging"
         )
 
+    def test_registered_create_tool_passes_declared_parameters_positionally(self) -> None:
+        configure(self.config(["portal.share.create"], version="18.0"))
+        tool = mcp._tool_manager._tools["odoo_portal_share_create"]
+        vals_list = [
+            {
+                "res_model": "project.task",
+                "res_id": 42,
+                "partner_ids": [[6, 0, [8]]],
+            }
+        ]
+        common = MagicMock()
+        common.__enter__.return_value.authenticate.return_value = 1
+        objects = MagicMock()
+        objects.__enter__.return_value.execute_kw.return_value = [12]
+
+        with patch(
+            "mcp_odoo.odoo_client.xmlrpc.client.ServerProxy",
+            side_effect=[common, objects],
+        ):
+            result = tool.fn(vals_list=vals_list)
+
+        self.assertEqual(result, 12)
+        self.assertEqual(
+            objects.__enter__.return_value.execute_kw.call_args.args[4:],
+            ("create", [vals_list], {}),
+        )
+
     def test_reconfigure_removes_method_tools_not_in_the_whitelist(self) -> None:
         configure(self.config(["sale.order.action_confirm"], version="18.0"))
         configure(self.config())
@@ -354,6 +381,49 @@ class ServerTests(unittest.TestCase):
             result = LegacyRpcAdapter(instance).call("res.partner", "create", [[{"name": "Example"}]], {})
 
         self.assertEqual(result, 7)
+
+    def test_legacy_public_create_passes_declared_values_positionally(self) -> None:
+        instance = self.config(version="18.0").instance
+        common = MagicMock()
+        common.__enter__.return_value.authenticate.return_value = 1
+        objects = MagicMock()
+        objects.__enter__.return_value.execute_kw.return_value = [12]
+        vals_list = [{"res_model": "project.task", "res_id": 42, "partner_ids": [[6, 0, [8]]]}]
+
+        with patch("mcp_odoo.odoo_client.xmlrpc.client.ServerProxy", side_effect=[common, objects]):
+            result = LegacyRpcAdapter(instance).call_public(
+                "portal.share",
+                "create",
+                None,
+                {"vals_list": vals_list},
+                legacy_positional_parameters=("vals_list",),
+            )
+
+        self.assertEqual(result, 12)
+        execute_kw = objects.__enter__.return_value.execute_kw
+        self.assertEqual(
+            execute_kw.call_args.args[4:],
+            ("create", [vals_list], {}),
+        )
+
+    def test_json2_public_create_keeps_values_named(self) -> None:
+        instance = self.config().instance
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b"[12]"
+        vals_list = [{"res_model": "project.task", "res_id": 42, "partner_ids": [[6, 0, [8]]]}]
+
+        with patch("mcp_odoo.odoo_client.urlopen", return_value=response) as open_url:
+            result = Json2Adapter(instance).call_public(
+                "portal.share",
+                "create",
+                None,
+                {"vals_list": vals_list},
+                legacy_positional_parameters=("vals_list",),
+            )
+
+        self.assertEqual(result, 12)
+        request = open_url.call_args.args[0]
+        self.assertEqual(json.loads(request.data), {"vals_list": vals_list})
 
     def test_legacy_exec_passes_record_ids_as_the_recordset(self) -> None:
         instance = self.config(version="18.0").instance

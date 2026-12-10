@@ -105,7 +105,7 @@ sale.order.custom_operation:
       required: false
 ```
 
-Add `sale.order.custom_operation` to `whitelist` to expose the method. Each method definition requires a non-empty `description` and a `parameters` mapping. Supported parameter types are `string`, `integer`, `number`, `boolean`, `object`, and `array`; arrays require an `items` schema. Parameters are required by default; set `required: false` to make one optional. If an optional parameter is not provided, it is omitted from the Odoo call. Object parameters accept arbitrary JSON objects. The method is called through the configured Odoo account, so Odoo access rights still apply. Registry files are curated metadata, not introspection: calls to methods that are unavailable on the target database will fail in Odoo.
+Add `sale.order.custom_operation` to `whitelist` to expose the method. Each method definition requires a non-empty `description` and a `parameters` mapping. Supported parameter types are `string`, `integer`, `number`, `boolean`, `object`, and `array`; arrays require an `items` schema. Parameters are required by default; set `required: false` to make one optional. If an optional parameter is not provided, it is omitted from the Odoo call. Object parameters accept arbitrary JSON objects. A method may also declare `legacy_positional_parameters`, an ordered list of required parameter names that the legacy XML-RPC adapter passes positionally; JSON-2 calls continue to send them by name. The method is called through the configured Odoo account, so Odoo access rights still apply. Registry files are curated metadata, not introspection: calls to methods that are unavailable on the target database will fail in Odoo.
 
 ## Whitelist enforcement
 

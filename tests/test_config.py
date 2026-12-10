@@ -103,6 +103,7 @@ whitelist: []
         self.assertEqual(portal_share.method, "create")
         self.assertEqual(portal_share.parameters["vals_list"]["type"], "array")
         self.assertEqual(portal_share.parameters["vals_list"]["items"]["type"], "object")
+        self.assertEqual(portal_share.legacy_positional_parameters, ("vals_list",))
         self.assertNotIn("crm.lead.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.action_archive", config.method_registry)
@@ -185,6 +186,24 @@ whitelist: []
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ConfigError, "expected one of"):
+                self.parse({"registry": [str(registry_path)]})
+
+    def test_legacy_positional_parameters_must_be_declared_and_required(self) -> None:
+        with TemporaryDirectory() as directory:
+            registry_path = Path(directory) / "invalid.yaml"
+            registry_path.write_text(
+                """sale.order.custom_operation:
+  description: Run a custom operation.
+  legacy_positional_parameters:
+    - value
+  parameters:
+    value:
+      type: string
+      required: false
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "must be required"):
                 self.parse({"registry": [str(registry_path)]})
 
     def test_registry_paths_must_be_a_list(self) -> None:

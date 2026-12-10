@@ -22,6 +22,7 @@ class MethodSpec:
     method: str
     description: str
     parameters: dict[str, dict[str, Any]]
+    legacy_positional_parameters: tuple[str, ...] = ()
 
     @property
     def tool_name(self) -> str:
@@ -103,7 +104,11 @@ def parse_method_registry(raw_methods: object, source: str) -> dict[str, MethodS
             raise RegistryError(f"method registry key {key!r} cannot expose a private method")
 
         spec = _mapping(raw_spec, f"{source}.{key}")
-        unknown = set(spec) - {"description", "parameters"}
+        unknown = set(spec) - {
+            "description",
+            "parameters",
+            "legacy_positional_parameters",
+        }
         if unknown:
             raise RegistryError(f"{source}.{key}: unsupported keys: {', '.join(sorted(unknown))}")
         description = spec.get("description")
@@ -123,7 +128,39 @@ def parse_method_registry(raw_methods: object, source: str) -> dict[str, MethodS
                 parameter_spec, f"{source}.{key}.parameters.{parameter_name}"
             )
 
-        method_spec = MethodSpec(model, method, description.strip(), parameters)
+        raw_positional_parameters = spec.get("legacy_positional_parameters", [])
+        if not isinstance(raw_positional_parameters, list):
+            raise RegistryError(
+                f"{source}.{key}.legacy_positional_parameters: expected a list of parameter names"
+            )
+        if any(
+            not isinstance(name, str) or not _PARAMETER_NAME.fullmatch(name)
+            for name in raw_positional_parameters
+        ):
+            raise RegistryError(
+                f"{source}.{key}.legacy_positional_parameters: expected public parameter names"
+            )
+        if len(raw_positional_parameters) != len(set(raw_positional_parameters)):
+            raise RegistryError(
+                f"{source}.{key}.legacy_positional_parameters: duplicate parameter names"
+            )
+        for name in raw_positional_parameters:
+            if name not in parameters:
+                raise RegistryError(
+                    f"{source}.{key}.legacy_positional_parameters: {name!r} must name a declared parameter"
+                )
+            if not parameters[name]["required"]:
+                raise RegistryError(
+                    f"{source}.{key}.legacy_positional_parameters: {name!r} must be required"
+                )
+
+        method_spec = MethodSpec(
+            model,
+            method,
+            description.strip(),
+            parameters,
+            tuple(raw_positional_parameters),
+        )
         if method_spec.tool_name in tool_names:
             raise RegistryError(f"{source}.{key}: generated tool name is not unique")
         tool_names.add(method_spec.tool_name)
