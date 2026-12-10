@@ -120,3 +120,12 @@ calendar.event.action_sendmail:
       description: IDs of the calendar events whose invitations should be sent.
       items:
         type: integer
+
+portal.share.create:
+  description: Create a transient portal-sharing wizard for a document. This does not send invitations; use of the separate send-mail action would email recipients.
+  parameters:
+    vals_list:
+      type: array
+      description: List containing the wizard values, including res_model, res_id, and partner_ids.
+      items:
+        type: object

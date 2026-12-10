@@ -96,6 +96,13 @@ whitelist: []
         self.assertEqual(spec.model, "sale.order")
         self.assertEqual(spec.method, "action_confirm")
         self.assertEqual(spec.parameters["ids"]["type"], "array")
+        portal_share = self.parse({"whitelist": ["portal.share.create"]}).method_registry[
+            "portal.share.create"
+        ]
+        self.assertEqual(portal_share.model, "portal.share")
+        self.assertEqual(portal_share.method, "create")
+        self.assertEqual(portal_share.parameters["vals_list"]["type"], "array")
+        self.assertEqual(portal_share.parameters["vals_list"]["items"]["type"], "object")
         self.assertNotIn("crm.lead.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.action_archive", config.method_registry)
