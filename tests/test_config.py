@@ -103,7 +103,8 @@ whitelist: []
         self.assertEqual(portal_share.method, "create")
         self.assertEqual(portal_share.parameters["vals_list"]["type"], "array")
         self.assertEqual(portal_share.parameters["vals_list"]["items"]["type"], "object")
-        self.assertEqual(portal_share.legacy_positional_parameters, ("vals_list",))
+        self.assertEqual(portal_share.parameters["vals_list"]["position"], 0)
+        self.assertEqual(portal_share.positional_parameters, ("vals_list",))
         self.assertNotIn("crm.lead.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.action_archive", config.method_registry)
@@ -188,22 +189,99 @@ whitelist: []
             with self.assertRaisesRegex(ConfigError, "expected one of"):
                 self.parse({"registry": [str(registry_path)]})
 
-    def test_legacy_positional_parameters_must_be_declared_and_required(self) -> None:
+    def test_positioned_parameters_must_be_required(self) -> None:
         with TemporaryDirectory() as directory:
             registry_path = Path(directory) / "invalid.yaml"
             registry_path.write_text(
                 """sale.order.custom_operation:
   description: Run a custom operation.
-  legacy_positional_parameters:
-    - value
   parameters:
     value:
       type: string
+      position: 0
       required: false
 """,
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ConfigError, "must be required"):
+            with self.assertRaisesRegex(ConfigError, "positional parameters must be required"):
+                self.parse({"registry": [str(registry_path)]})
+
+    def test_parameter_positions_must_be_unique_and_contiguous(self) -> None:
+        invalid_registries = (
+            (
+                "duplicate",
+                """sale.order.custom_operation:
+  description: Run a custom operation.
+  parameters:
+    first:
+      type: string
+      position: 0
+    second:
+      type: string
+      position: 0
+""",
+                "positional positions must be unique",
+            ),
+            (
+                "gap",
+                """sale.order.custom_operation:
+  description: Run a custom operation.
+  parameters:
+    first:
+      type: string
+      position: 1
+""",
+                "contiguous starting at 0",
+            ),
+        )
+        for name, contents, error in invalid_registries:
+            with self.subTest(name=name), TemporaryDirectory() as directory:
+                registry_path = Path(directory) / "invalid.yaml"
+                registry_path.write_text(contents, encoding="utf-8")
+                with self.assertRaisesRegex(ConfigError, error):
+                    self.parse({"registry": [str(registry_path)]})
+
+    def test_positional_parameters_are_ordered_by_position(self) -> None:
+        with TemporaryDirectory() as directory:
+            registry_path = Path(directory) / "custom.yaml"
+            registry_path.write_text(
+                """sale.order.custom_operation:
+  description: Run a custom operation.
+  parameters:
+    second:
+      type: string
+      position: 1
+    first:
+      type: string
+      position: 0
+""",
+                encoding="utf-8",
+            )
+            spec = self.parse(
+                {
+                    "whitelist": ["sale.order.custom_operation"],
+                    "registry": [str(registry_path)],
+                }
+            ).method_registry["sale.order.custom_operation"]
+
+        self.assertEqual(spec.positional_parameters, ("first", "second"))
+
+    def test_ids_cannot_be_assigned_a_parameter_position(self) -> None:
+        with TemporaryDirectory() as directory:
+            registry_path = Path(directory) / "invalid.yaml"
+            registry_path.write_text(
+                """sale.order.custom_operation:
+  description: Run a custom operation.
+  parameters:
+    ids:
+      type: array
+      position: 0
+      items:
+        type: integer
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "ids are passed separately"):
                 self.parse({"registry": [str(registry_path)]})
 
     def test_registry_paths_must_be_a_list(self) -> None:

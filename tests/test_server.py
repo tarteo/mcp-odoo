@@ -72,7 +72,7 @@ class ServerTests(unittest.TestCase):
             "sale.order", "action_confirm", [7, 8], {}, database="staging"
         )
 
-    def test_registered_create_tool_passes_declared_parameters_positionally(self) -> None:
+    def test_registered_create_tool_passes_positioned_parameters_positionally(self) -> None:
         configure(self.config(["portal.share.create"], version="18.0"))
         tool = mcp._tool_manager._tools["odoo_portal_share_create"]
         vals_list = [
@@ -396,7 +396,7 @@ class ServerTests(unittest.TestCase):
                 "create",
                 None,
                 {"vals_list": vals_list},
-                legacy_positional_parameters=("vals_list",),
+                positional_parameters=("vals_list",),
             )
 
         self.assertEqual(result, 12)
@@ -418,7 +418,7 @@ class ServerTests(unittest.TestCase):
                 "create",
                 None,
                 {"vals_list": vals_list},
-                legacy_positional_parameters=("vals_list",),
+                positional_parameters=("vals_list",),
             )
 
         self.assertEqual(result, 12)

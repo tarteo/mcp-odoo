@@ -22,7 +22,7 @@ class MethodSpec:
     method: str
     description: str
     parameters: dict[str, dict[str, Any]]
-    legacy_positional_parameters: tuple[str, ...] = ()
+    positional_parameters: tuple[str, ...] = ()
 
     @property
     def tool_name(self) -> str:
@@ -35,9 +35,14 @@ def _mapping(value: object, name: str) -> dict:
     return value
 
 
-def _validate_parameter(value: object, name: str) -> dict[str, Any]:
+def _validate_parameter(
+    value: object, name: str, *, allow_position: bool = True
+) -> dict[str, Any]:
     parameter = _mapping(value, name)
-    unknown = set(parameter) - {"type", "description", "required", "items"}
+    allowed = {"type", "description", "required", "items"}
+    if allow_position:
+        allowed.add("position")
+    unknown = set(parameter) - allowed
     if unknown:
         raise RegistryError(f"{name}: unsupported keys: {', '.join(sorted(unknown))}")
 
@@ -54,15 +59,26 @@ def _validate_parameter(value: object, name: str) -> dict[str, Any]:
     if not isinstance(required, bool):
         raise RegistryError(f"{name}.required: expected a boolean")
 
+    position = parameter.get("position")
+    if "position" in parameter:
+        if not isinstance(position, int) or isinstance(position, bool) or position < 0:
+            raise RegistryError(f"{name}.position: expected a non-negative integer")
+        if not required:
+            raise RegistryError(f"{name}.position: positional parameters must be required")
+
     result: dict[str, Any] = {
         "type": parameter_type,
         "description": description,
         "required": required,
     }
+    if "position" in parameter:
+        result["position"] = position
     if parameter_type == "array":
         if "items" not in parameter:
             raise RegistryError(f"{name}.items: required for array parameters")
-        result["items"] = _validate_parameter(parameter["items"], f"{name}.items")
+        result["items"] = _validate_parameter(
+            parameter["items"], f"{name}.items", allow_position=False
+        )
     elif "items" in parameter:
         raise RegistryError(f"{name}.items: only valid for array parameters")
     return result
@@ -107,7 +123,6 @@ def parse_method_registry(raw_methods: object, source: str) -> dict[str, MethodS
         unknown = set(spec) - {
             "description",
             "parameters",
-            "legacy_positional_parameters",
         }
         if unknown:
             raise RegistryError(f"{source}.{key}: unsupported keys: {', '.join(sorted(unknown))}")
@@ -124,42 +139,36 @@ def parse_method_registry(raw_methods: object, source: str) -> dict[str, MethodS
                 )
             if parameter_name.startswith("_"):
                 raise RegistryError(f"{source}.{key}: private parameters cannot be exposed")
-            parameters[parameter_name] = _validate_parameter(
+            parameter = _validate_parameter(
                 parameter_spec, f"{source}.{key}.parameters.{parameter_name}"
             )
+            if parameter_name == "ids" and "position" in parameter:
+                raise RegistryError(
+                    f"{source}.{key}.parameters.ids.position: ids are passed separately"
+                )
+            parameters[parameter_name] = parameter
 
-        raw_positional_parameters = spec.get("legacy_positional_parameters", [])
-        if not isinstance(raw_positional_parameters, list):
+        positioned_parameters = sorted(
+            (parameter["position"], name)
+            for name, parameter in parameters.items()
+            if "position" in parameter
+        )
+        positions = [position for position, _ in positioned_parameters]
+        if len(positions) != len(set(positions)):
             raise RegistryError(
-                f"{source}.{key}.legacy_positional_parameters: expected a list of parameter names"
+                f"{source}.{key}.parameters: positional positions must be unique"
             )
-        if any(
-            not isinstance(name, str) or not _PARAMETER_NAME.fullmatch(name)
-            for name in raw_positional_parameters
-        ):
+        if positions != list(range(len(positions))):
             raise RegistryError(
-                f"{source}.{key}.legacy_positional_parameters: expected public parameter names"
+                f"{source}.{key}.parameters: positional positions must be contiguous starting at 0"
             )
-        if len(raw_positional_parameters) != len(set(raw_positional_parameters)):
-            raise RegistryError(
-                f"{source}.{key}.legacy_positional_parameters: duplicate parameter names"
-            )
-        for name in raw_positional_parameters:
-            if name not in parameters:
-                raise RegistryError(
-                    f"{source}.{key}.legacy_positional_parameters: {name!r} must name a declared parameter"
-                )
-            if not parameters[name]["required"]:
-                raise RegistryError(
-                    f"{source}.{key}.legacy_positional_parameters: {name!r} must be required"
-                )
 
         method_spec = MethodSpec(
             model,
             method,
             description.strip(),
             parameters,
-            tuple(raw_positional_parameters),
+            tuple(name for _, name in positioned_parameters),
         )
         if method_spec.tool_name in tool_names:
             raise RegistryError(f"{source}.{key}: generated tool name is not unique")

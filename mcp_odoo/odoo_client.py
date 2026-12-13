@@ -89,13 +89,13 @@ class LegacyRpcAdapter:
         ids: list[int] | None,
         params: dict,
         database: str | None = None,
-        legacy_positional_parameters: tuple[str, ...] = (),
+        positional_parameters: tuple[str, ...] = (),
     ) -> object:
         if method.startswith("_"):
             raise OdooError("private Odoo methods cannot be called")
         parameters = dict(params)
         args = [ids] if ids is not None else []
-        for name in legacy_positional_parameters:
+        for name in positional_parameters:
             if name not in parameters:
                 raise OdooError(f"missing positional parameter {name!r} for {model}.{method}")
             args.append(parameters.pop(name))
@@ -158,13 +158,13 @@ class Json2Adapter:
         ids: list[int] | None,
         params: dict,
         database: str | None = None,
-        legacy_positional_parameters: tuple[str, ...] = (),
+        positional_parameters: tuple[str, ...] = (),
     ) -> object:
         if method.startswith("_"):
             raise OdooError("private Odoo methods cannot be called")
         if "ids" in params:
             raise OdooError("pass record IDs using the ids argument")
-        # JSON-2 accepts named parameters, so legacy positional metadata is not applied here.
+        # JSON-2 accepts named parameters, so positional metadata is not applied here.
         parameters = dict(params)
         if ids is not None:
             parameters["ids"] = ids
@@ -247,7 +247,7 @@ class OdooClient:
         ids: list[int] | None = None,
         params: dict | None = None,
         database: str | None = None,
-        legacy_positional_parameters: tuple[str, ...] = (),
+        positional_parameters: tuple[str, ...] = (),
     ) -> object:
         return self.adapter.call_public(
             model,
@@ -255,5 +255,5 @@ class OdooClient:
             ids,
             params or {},
             database=database,
-            legacy_positional_parameters=legacy_positional_parameters,
+            positional_parameters=positional_parameters,
         )

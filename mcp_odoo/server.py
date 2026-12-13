@@ -92,17 +92,17 @@ def _call_public(
     ids: list[int] | None,
     params: dict,
     database: str | None = None,
-    legacy_positional_parameters: tuple[str, ...] = (),
+    positional_parameters: tuple[str, ...] = (),
 ) -> object:
     client = OdooClient(_cfg().instance)
-    if legacy_positional_parameters:
+    if positional_parameters:
         return client.call_public(
             model,
             method,
             ids,
             params,
             database=database,
-            legacy_positional_parameters=legacy_positional_parameters,
+            positional_parameters=positional_parameters,
         )
     if database is None:
         return client.call_public(model, method, ids, params)
@@ -129,14 +129,14 @@ def _method_tool(spec: MethodSpec):
         arguments = {name: value for name, value in arguments.items() if value is not None}
         database = arguments.pop("database", None)
         ids = arguments.pop("ids", None)
-        if spec.legacy_positional_parameters:
+        if spec.positional_parameters:
             return _call_public(
                 spec.model,
                 spec.method,
                 ids,
                 arguments,
                 database,
-                spec.legacy_positional_parameters,
+                spec.positional_parameters,
             )
         return _call_public(
             spec.model,

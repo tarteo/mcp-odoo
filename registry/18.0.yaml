@@ -123,11 +123,10 @@ calendar.event.action_sendmail:
 
 portal.share.create:
   description: Create a transient portal-sharing wizard for a document. This does not send invitations; use of the separate send-mail action would email recipients.
-  legacy_positional_parameters:
-    - vals_list
   parameters:
     vals_list:
       type: array
+      position: 0
       description: List containing the wizard values, including res_model, res_id, and partner_ids.
       items:
         type: object
