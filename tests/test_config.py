@@ -105,6 +105,17 @@ whitelist: []
         self.assertEqual(portal_share.parameters["vals_list"]["items"]["type"], "object")
         self.assertEqual(portal_share.parameters["vals_list"]["position"], 0)
         self.assertEqual(portal_share.positional_parameters, ("vals_list",))
+        task_create = self.parse({"whitelist": ["project.task.create"]}).method_registry[
+            "project.task.create"
+        ]
+        self.assertEqual(task_create.parameters["vals_list"]["type"], "array")
+        self.assertEqual(task_create.parameters["vals_list"]["items"]["type"], "object")
+        self.assertEqual(task_create.positional_parameters, ("vals_list",))
+        task_write = self.parse({"whitelist": ["project.task.write"]}).method_registry[
+            "project.task.write"
+        ]
+        self.assertEqual(task_write.parameters["ids"]["type"], "array")
+        self.assertEqual(task_write.parameters["vals"]["type"], "object")
         self.assertNotIn("crm.lead.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.activity_schedule", config.method_registry)
         self.assertNotIn("project.task.action_archive", config.method_registry)

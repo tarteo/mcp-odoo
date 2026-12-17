@@ -130,3 +130,25 @@ portal.share.create:
       description: List containing the wizard values, including res_model, res_id, and partner_ids.
       items:
         type: object
+
+project.task.create:
+  description: Create project tasks in Odoo
+  parameters:
+    vals_list:
+      type: array
+      position: 0
+      description: One or more field/value mappings for the tasks to create.
+      items:
+        type: object
+
+project.task.write:
+  description: Update selected project tasks in Odoo.
+  parameters:
+    ids:
+      type: array
+      description: IDs of the project tasks to update.
+      items:
+        type: integer
+    vals:
+      type: object
+      description: Field/value mapping to apply to each selected task.

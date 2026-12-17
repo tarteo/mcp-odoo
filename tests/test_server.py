@@ -99,6 +99,33 @@ class ServerTests(unittest.TestCase):
             ("create", [vals_list], {}),
         )
 
+    def test_project_task_create_and_write_tools_dispatch_registry_parameters(self) -> None:
+        configure(
+            self.config(["project.task.create", "project.task.write"], version="18.0")
+        )
+        create_tool = mcp._tool_manager._tools["odoo_project_task_create"]
+        write_tool = mcp._tool_manager._tools["odoo_project_task_write"]
+        vals_list = [{"name": "Prepare report", "project_id": 5}]
+        vals = {"priority": "1"}
+
+        with patch("mcp_odoo.server.OdooClient") as client:
+            create_tool.fn(vals_list=vals_list)
+            write_tool.fn(ids=[42], vals=vals)
+
+        calls = client.return_value.call_public.call_args_list
+        self.assertEqual(
+            calls[0].args,
+            ("project.task", "create", None, {"vals_list": vals_list}),
+        )
+        self.assertEqual(
+            calls[0].kwargs,
+            {"database": None, "positional_parameters": ("vals_list",)},
+        )
+        self.assertEqual(
+            calls[1].args,
+            ("project.task", "write", [42], {"vals": vals}),
+        )
+
     def test_reconfigure_removes_method_tools_not_in_the_whitelist(self) -> None:
         configure(self.config(["sale.order.action_confirm"], version="18.0"))
         configure(self.config())
