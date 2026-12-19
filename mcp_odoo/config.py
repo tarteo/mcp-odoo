@@ -12,24 +12,14 @@ from .registry import (
     load_method_registry,
     load_method_registry_file,
 )
+from .tools import tool_definitions
+from .tools.builtins import BUILTIN_TOOLS
+from .versions import SUPPORTED_VERSIONS
 
-
-SUPPORTED_VERSIONS = ("18.0", "19.0", "20.0")
 ALWAYS_AVAILABLE_TOOLS = frozenset({"config_info", "list_models", "get_model_fields"})
 WHITELISTABLE_TOOLS = frozenset(
-    {
-        "read_messages",
-        "post_message",
-        "archive_records",
-        "schedule_activity",
-        "search_records",
-        "read_record",
-        "create_record",
-        "update_record",
-        "delete_record",
-        "exec",
-    }
-)
+    definition.name for definition in tool_definitions(BUILTIN_TOOLS)
+) - ALWAYS_AVAILABLE_TOOLS
 
 
 class ConfigError(ValueError):

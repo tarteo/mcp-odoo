@@ -17,7 +17,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io/) server for wo
 
 - **Manage records** — search with Odoo domains and perform standard CRUD operations.
 - **Tool whitelist** — expose only the configured tools, including selected model methods from shared registry files, with three safe discovery/configuration tools always available.
-- **Version-aware behavior** — select compatibility behavior using the configured Odoo version.
+- **Version-aware tools** — select the implementation matching the configured Odoo version while keeping a stable MCP tool name.
 
 ## Configuration reference
 
@@ -124,6 +124,28 @@ The configured version selects a compatibility adapter. The generic CRUD contrac
 Version-specific domain tools should operate on semantic inputs and translate them through the selected adapter. For example, a hypothetical higher-level task that accepts a semantic priority could map that concept to a version-specific field; a field rename such as `priority` to `level` between Odoo 16.0 and 17.0 illustrates why this mapping belongs in a version adapter. This is an architectural example only: the initial supported versions are 18.0, 19.0, and 20.0, and the generic CRUD tools do not claim that mapping.
 
 Adapters should make version selection explicit and testable. Adding support for another Odoo release requires a version adapter, compatibility tests for the shared CRUD contract, and updates to the documented support matrix.
+
+Built-in tools are version-aware Python functions. The current cross-version tools live in `mcp_odoo/tools/common.py` and each is decorated with `@odoo_versions("18.0", "19.0", "20.0")`. Registration selects only the implementations that support the configured version.
+
+When an MCP tool needs different code for different Odoo releases, keep one exposed name with `@tool_name` and provide distinct decorated implementations:
+
+```python
+from mcp_odoo.tools import odoo_versions, tool_name
+
+
+@tool_name("website_add_snippet")
+@odoo_versions("18.0")
+def website_add_snippet_18(...):
+    ...
+
+
+@tool_name("website_add_snippet")
+@odoo_versions("19.0", "20.0")
+def website_add_snippet_19_20(...):
+    ...
+```
+
+Decorator order does not matter. Without `@tool_name`, the Python function name is the MCP tool name. Add new decorated tool modules to `BUILTIN_TOOLS` in `mcp_odoo/tools/builtins.py`; their names then participate in whitelist validation automatically. Defining overlapping implementations of the same exposed name for the same Odoo version is rejected during registration. Version-specific tools still follow the configured whitelist and Odoo access controls.
 
 ## Run locally
 

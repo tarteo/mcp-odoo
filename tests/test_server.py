@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from mcp_odoo.config import ALWAYS_AVAILABLE_TOOLS, ConfigError, parse_config
 from mcp_odoo.odoo_client import Json2Adapter, LegacyRpcAdapter, OdooError, adapter_for
+from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.server import (
     archive_records,
     configure,
@@ -186,6 +187,36 @@ class ServerTests(unittest.TestCase):
         configure(self.config(["create_record", "delete_record"]))
         configure(self.config(["read_record"]))
         self.assertEqual(set(mcp._tool_manager._tools), ALWAYS_AVAILABLE_TOOLS | {"read_record"})
+
+    def test_reconfigure_selects_versioned_implementation_for_shared_tool_name(self) -> None:
+        @tool_name("search_records")
+        @odoo_versions("18.0")
+        def search_records_18() -> str:
+            return "18.0"
+
+        @tool_name("search_records")
+        @odoo_versions("20.0")
+        def search_records_20() -> str:
+            return "20.0"
+
+        try:
+            with patch(
+                "mcp_odoo.server.BUILTIN_TOOLS",
+                (search_records_18, search_records_20),
+            ):
+                configure(self.config(["search_records"], version="18.0"))
+                self.assertIs(
+                    mcp._tool_manager._tools["search_records"].fn,
+                    search_records_18,
+                )
+
+                configure(self.config(["search_records"], version="20.0"))
+                self.assertIs(
+                    mcp._tool_manager._tools["search_records"].fn,
+                    search_records_20,
+                )
+        finally:
+            configure(self.config())
 
     def test_unwhitelisted_tool_is_not_registered(self) -> None:
         configure(self.config())
