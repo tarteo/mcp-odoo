@@ -120,6 +120,135 @@ def _apply_customize_data(
         context._call(model, "write", [disable_ids, {"active": False}], {}, database)
 
 
+_USER_VALUES_SCSS = "/website/static/src/scss/options/user_values.scss"
+_USER_COLORS_SCSS = "/website/static/src/scss/options/colors/user_color_palette.scss"
+_FALSY_STRINGS = frozenset({"false", "0", "no", "off"})
+
+
+def _is_truthy(value: Any) -> bool:
+    return bool(value) and str(value).strip().casefold() not in _FALSY_STRINGS
+
+
+def _resolve_choice_attrs(
+    definition: dict[str, Any],
+    option_id: str,
+    requested: Any,
+) -> dict[str, Any]:
+    attrs = dict(definition["attributes"])
+    choices = definition["choices"]
+    if not choices or (requested is False and len(choices) == 1):
+        return attrs
+    wanted = str(requested).casefold()
+    choice = next(
+        (
+            item
+            for item in choices
+            if wanted in {str(item["value"]).casefold(), str(item["label"]).casefold()}
+        ),
+        None,
+    )
+    if choice is None:
+        raise ValueError(
+            f"invalid value {requested!r} for option {option_id!r}; choose one of "
+            f"{[item['label'] for item in choices]}"
+        )
+    return {**attrs, **choice["attributes"]}
+
+
+def _collect_scss_variables(
+    selected_attrs: dict[str, Any],
+    requested: Any,
+    scss_values: dict[tuple[str, str], str],
+) -> None:
+    if "data-customize-website-variables" in selected_attrs:
+        for item in str(selected_attrs["data-customize-website-variables"]).split(","):
+            key, separator, raw_value = item.partition(":")
+            if separator and key.strip():
+                scss_values[(_USER_VALUES_SCSS, key.strip())] = _scss_literal(raw_value.strip())
+
+    variable = selected_attrs.get("data-variable")
+    if "data-customize-website-variable" in selected_attrs and variable:
+        raw_value = selected_attrs.get("data-customize-website-variable")
+        if isinstance(raw_value, str) and "|" in raw_value:
+            off_val, on_val = raw_value.split("|", 1)
+            raw_value = on_val if _is_truthy(requested) else off_val
+        elif raw_value in ("", "null") and requested is not None:
+            raw_value = requested
+        scss_values[(_USER_VALUES_SCSS, str(variable))] = _scss_literal(raw_value)
+
+
+def _collect_scss_color(
+    selected_attrs: dict[str, Any],
+    requested: Any,
+    scss_values: dict[tuple[str, str], str],
+) -> None:
+    color_key = selected_attrs.get("data-color") or selected_attrs.get("data-variable")
+    if "data-customize-website-color" not in selected_attrs or not color_key:
+        return
+    layer_color = selected_attrs.get("data-layer-color")
+    layer_gradient = selected_attrs.get("data-layer-gradient")
+    req_str = "" if requested is None else str(requested).strip()
+    cc_match = re.fullmatch(r"(?:o_cc)?([1-5])", req_str, re.IGNORECASE)
+
+    if cc_match:
+        scss_values[(_USER_COLORS_SCSS, str(color_key))] = cc_match.group(1)
+        if layer_color:
+            scss_values[(_USER_COLORS_SCSS, str(layer_color))] = "null"
+        if layer_gradient:
+            scss_values[(_USER_VALUES_SCSS, str(layer_gradient))] = "null"
+    elif layer_gradient and re.match(r"^(?:linear|radial|conic)-gradient\(", req_str, re.IGNORECASE):
+        scss_values[(_USER_VALUES_SCSS, str(layer_gradient))] = _scss_literal(req_str)
+        if layer_color:
+            scss_values[(_USER_COLORS_SCSS, str(layer_color))] = "null"
+    elif layer_color and "data-customize-website-layer2-color" in selected_attrs:
+        scss_values[(_USER_COLORS_SCSS, str(layer_color))] = _scss_literal(requested, color=True)
+        if layer_gradient:
+            scss_values[(_USER_VALUES_SCSS, str(layer_gradient))] = "null"
+    else:
+        scss_values[(_USER_COLORS_SCSS, str(color_key))] = _scss_literal(requested, color=True)
+
+
+def _collect_customize_data(
+    definition: dict[str, Any],
+    selected_attrs: dict[str, Any],
+    requested: Any,
+    customize_data: list[tuple[bool, list[str], list[str], bool]],
+) -> None:
+    choices = definition["choices"]
+    is_single_disable = requested is False and len(choices) == 1
+    is_bool_off = (not choices) and (definition.get("kind") == "boolean" or isinstance(requested, bool)) and not _is_truthy(requested)
+    reset = bool(selected_attrs.get("data-reset-view-arch"))
+
+    for data_type, is_view in (("views", True), ("assets", False)):
+        attr_name = f"data-customize-website-{data_type}"
+        possible = list(
+            dict.fromkeys(
+                key
+                for item in (choices or [{"attributes": definition["attributes"]}])
+                for part in str(item["attributes"].get(attr_name) or "").split("|")
+                for key in _split_data_keys(part)
+            )
+        )
+        if is_single_disable:
+            if possible:
+                customize_data.append((is_view, [], possible, reset))
+            continue
+        if attr_name not in selected_attrs:
+            continue
+        raw_attr = str(selected_attrs.get(attr_name) or "")
+        if "|" in raw_attr:
+            off_part, on_part = raw_attr.split("|", 1)
+            enable = _split_data_keys(on_part if _is_truthy(requested) else off_part)
+            all_parts = list(dict.fromkeys(_split_data_keys(off_part) + _split_data_keys(on_part)))
+            disable = [key for key in all_parts if key not in enable]
+        elif is_bool_off:
+            enable, disable = [], _split_data_keys(raw_attr)
+        else:
+            enable = _split_data_keys(raw_attr)
+            disable = [key for key in possible if key not in enable]
+        customize_data.append((is_view, enable, disable, reset))
+
+
 def _apply_global_customize_options(
     api: WebsiteApi,
     catalog: Any,
@@ -133,159 +262,15 @@ def _apply_global_customize_options(
     customize_data: list[tuple[bool, list[str], list[str], bool]] = []
     for option_id, requested in options.items():
         definition = _find_customize_definition(definitions, option_id)
-        attrs = dict(definition["attributes"])
-        selected_attrs = attrs
-        if requested is False and len(definition["choices"]) == 1:
-            disabled_data: list[tuple[bool, list[str], list[str], bool]] = []
-            for data_type, is_view in (("views", True), ("assets", False)):
-                attr_name = f"data-customize-website-{data_type}"
-                possible = list(
-                    dict.fromkeys(
-                        key
-                        for item in definition["choices"]
-                        for part in str(item["attributes"].get(attr_name) or "").split("|")
-                        for key in _split_data_keys(part)
-                    )
-                )
-                if possible:
-                    disabled_data.append(
-                        (is_view, [], possible, bool(attrs.get("data-reset-view-arch")))
-                    )
-            if disabled_data:
-                customize_data.extend(disabled_data)
-                applied[definition["id"]] = False
-                continue
-        if definition["choices"]:
-            wanted = str(requested).casefold()
-            choice = next(
-                (
-                    item
-                    for item in definition["choices"]
-                    if wanted
-                    in {
-                        str(item["value"]).casefold(),
-                        str(item["label"]).casefold(),
-                    }
-                ),
-                None,
-            )
-            if choice is None:
-                raise ValueError(
-                    f"invalid value {requested!r} for option {option_id!r}; choose one of "
-                    f"{[item['label'] for item in definition['choices']]}"
-                )
-            selected_attrs = {**attrs, **choice["attributes"]}
-
-        is_bool_control = (not definition["choices"]) and (
-            definition.get("kind") == "boolean" or isinstance(requested, bool)
-        )
-
-        if "data-customize-website-variables" in selected_attrs:
-            raw_variables = selected_attrs["data-customize-website-variables"]
-            for item in str(raw_variables).split(","):
-                key, separator, raw_value = item.partition(":")
-                if separator and key.strip():
-                    scss_values[(
-                        "/website/static/src/scss/options/user_values.scss",
-                        key.strip(),
-                    )] = _scss_literal(raw_value.strip())
-
-        variable = selected_attrs.get("data-variable")
-        if "data-customize-website-variable" in selected_attrs and variable:
-            raw_value = selected_attrs.get("data-customize-website-variable")
-            if isinstance(raw_value, str) and "|" in raw_value:
-                off_val, on_val = raw_value.split("|", 1)
-                raw_value = on_val if bool(requested) and str(requested).strip().casefold() not in {"false", "0", "no", "off"} else off_val
-            elif raw_value in ("", "null") and requested is not None:
-                raw_value = requested
-            scss_values[(
-                "/website/static/src/scss/options/user_values.scss",
-                str(variable),
-            )] = _scss_literal(raw_value)
-
-        color_key = selected_attrs.get("data-color") or variable
-        if "data-customize-website-color" in selected_attrs and color_key:
-            layer_color = selected_attrs.get("data-layer-color")
-            layer_gradient = selected_attrs.get("data-layer-gradient")
-            req_str = "" if requested is None else str(requested).strip()
-            cc_match = re.fullmatch(r"(?:o_cc)?([1-5])", req_str, re.IGNORECASE)
-            if cc_match:
-                scss_values[(
-                    "/website/static/src/scss/options/colors/user_color_palette.scss",
-                    str(color_key),
-                )] = cc_match.group(1)
-                if layer_color:
-                    scss_values[(
-                        "/website/static/src/scss/options/colors/user_color_palette.scss",
-                        str(layer_color),
-                    )] = "null"
-                if layer_gradient:
-                    scss_values[(
-                        "/website/static/src/scss/options/user_values.scss",
-                        str(layer_gradient),
-                    )] = "null"
-            elif layer_gradient and re.match(r"^(?:linear|radial|conic)-gradient\(", req_str, re.IGNORECASE):
-                scss_values[(
-                    "/website/static/src/scss/options/user_values.scss",
-                    str(layer_gradient),
-                )] = _scss_literal(req_str)
-                if layer_color:
-                    scss_values[(
-                        "/website/static/src/scss/options/colors/user_color_palette.scss",
-                        str(layer_color),
-                    )] = "null"
-            elif layer_color and "data-customize-website-layer2-color" in selected_attrs:
-                scss_values[(
-                    "/website/static/src/scss/options/colors/user_color_palette.scss",
-                    str(layer_color),
-                )] = _scss_literal(requested, color=True)
-                if layer_gradient:
-                    scss_values[(
-                        "/website/static/src/scss/options/user_values.scss",
-                        str(layer_gradient),
-                    )] = "null"
-            else:
-                scss_values[(
-                    "/website/static/src/scss/options/colors/user_color_palette.scss",
-                    str(color_key),
-                )] = _scss_literal(requested, color=True)
-
-        for data_type, is_view in (("views", True), ("assets", False)):
-            attr_name = f"data-customize-website-{data_type}"
-            if attr_name not in selected_attrs:
-                continue
-            raw_attr = str(selected_attrs.get(attr_name) or "")
-            if "|" in raw_attr:
-                off_part, on_part = raw_attr.split("|", 1)
-                truthy = bool(requested) and str(requested).strip().casefold() not in {"false", "0", "no", "off"}
-                enable = _split_data_keys(on_part if truthy else off_part)
-                all_parts = _split_data_keys(off_part) + _split_data_keys(on_part)
-                disable = [key for key in dict.fromkeys(all_parts) if key not in enable]
-            elif is_bool_control and not (
-                bool(requested) and str(requested).strip().casefold() not in {"false", "0", "no", "off"}
-            ):
-                enable = []
-                disable = _split_data_keys(raw_attr)
-            else:
-                possible = []
-                for choice in definition["choices"] or [{"attributes": attrs}]:
-                    possible.extend(_split_data_keys(choice["attributes"].get(attr_name)))
-                enable = _split_data_keys(raw_attr)
-                disable = [key for key in dict.fromkeys(possible) if key not in enable]
-            customize_data.append(
-                (is_view, enable, disable, bool(selected_attrs.get("data-reset-view-arch")))
-            )
+        selected_attrs = _resolve_choice_attrs(definition, option_id, requested)
+        if not (requested is False and len(definition["choices"]) == 1):
+            _collect_scss_variables(selected_attrs, requested, scss_values)
+            _collect_scss_color(selected_attrs, requested, scss_values)
+        _collect_customize_data(definition, selected_attrs, requested, customize_data)
         applied[definition["id"]] = requested
 
     for is_view, enable, disable, reset in customize_data:
-        _apply_customize_data(
-            is_view,
-            enable,
-            disable,
-            reset,
-            website_id,
-            database,
-        )
+        _apply_customize_data(is_view, enable, disable, reset, website_id, database)
     grouped: dict[str, dict[str, str]] = {}
     for (url, key), value in scss_values.items():
         grouped.setdefault(url, {})[key] = value
