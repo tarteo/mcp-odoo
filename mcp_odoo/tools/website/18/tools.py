@@ -31,6 +31,8 @@ from .api import (
     page_wrap,
     parse_view_arch,
     serialize_view,
+    set_device_visibility,
+    set_snippet_spacing,
     snippet_descriptions,
 )
 
@@ -438,6 +440,7 @@ def insert_snippet(
             description=(
                 "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
                 "b/strong, i/em, u, s/del, code, br, and a with href/title. "
+                "Span elements retain only allowlisted Odoo color and text utility classes. "
                 "Unsafe link schemes are rejected; unsupported tags and attributes are stripped."
             ),
         ),
@@ -450,6 +453,15 @@ def insert_snippet(
         dict[str, str] | None,
         Field(description="Image field IDs and HTTP(S) or relative Odoo image URLs."),
     ] = None,
+    background_images: Annotated[
+        dict[str, str] | None,
+        Field(
+            description=(
+                "Background image field IDs from list_page_snippets. Values accept HTTP(S) "
+                "or relative URLs and replace the image while preserving other inline styles."
+            ),
+        ),
+    ] = None,
     duplicate_items: Annotated[
         list[str] | None,
         Field(description="Repeatable item IDs to duplicate in the saved snippet structure."),
@@ -457,6 +469,24 @@ def insert_snippet(
     remove_items: Annotated[
         list[str] | None,
         Field(description="Repeatable item IDs to remove from the saved snippet structure."),
+    ] = None,
+    device_visibility: Annotated[
+        Literal["all", "desktop", "mobile"] | None,
+        Field(
+            description=(
+                "Show the selected snippet on all devices, desktop only, or mobile only, "
+                "using Odoo's device-visibility classes."
+            ),
+        ),
+    ] = None,
+    spacing: Annotated[
+        dict[Literal["top", "bottom"], int] | None,
+        Field(
+            description=(
+                "Optional top and/or bottom padding in pixels for the selected snippet; "
+                "each value must be between 0 and 256."
+            ),
+        ),
     ] = None,
     database: Database = None,
 ) -> dict:
@@ -490,7 +520,12 @@ def insert_snippet(
             images,
             duplicate_items,
             remove_items,
+            background_images,
         )
+        if device_visibility is not None:
+            result["device_visibility"] = set_device_visibility(inserted, device_visibility)
+        if spacing is not None:
+            result["spacing"] = set_snippet_spacing(inserted, spacing)
         if options:
             result["options"] = apply_local_customize_options(catalog, inserted, options)
         _save_page_view(view_id, root, website, database)
@@ -521,14 +556,42 @@ def edit_snippet(
             description=(
                 "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
                 "b/strong, i/em, u, s/del, code, br, and a with href/title. "
+                "Span elements retain only allowlisted Odoo color and text utility classes. "
                 "Unsafe link schemes are rejected; unsupported tags and attributes are stripped."
             )
         ),
     ] = None,
     links: Annotated[dict[str, str] | None, Field(description="Semantic link field IDs and replacement URLs.")] = None,
     images: Annotated[dict[str, str] | None, Field(description="Semantic image field IDs and image URLs.")] = None,
+    background_images: Annotated[
+        dict[str, str] | None,
+        Field(
+            description=(
+                "Background image field IDs from list_page_snippets. Values accept HTTP(S) "
+                "or relative URLs and replace the image while preserving other inline styles."
+            ),
+        ),
+    ] = None,
     duplicate_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to duplicate in the saved snippet structure.")] = None,
     remove_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to remove from the saved snippet structure.")] = None,
+    device_visibility: Annotated[
+        Literal["all", "desktop", "mobile"] | None,
+        Field(
+            description=(
+                "Show the selected snippet on all devices, desktop only, or mobile only, "
+                "using Odoo's device-visibility classes."
+            ),
+        ),
+    ] = None,
+    spacing: Annotated[
+        dict[Literal["top", "bottom"], int] | None,
+        Field(
+            description=(
+                "Optional top and/or bottom padding in pixels for the selected snippet; "
+                "each value must be between 0 and 256."
+            ),
+        ),
+    ] = None,
     database: Database = None,
 ) -> dict:
     """Edit a page, header, or mega-menu region through Odoo's protected APIs."""
@@ -539,7 +602,7 @@ def edit_snippet(
         api = _website_api(database)
         catalog = api.render_snippet_catalog(website)
         if snippet == "o_header":
-            if any((texts, links, images, duplicate_items, remove_items)):
+            if any((texts, links, images, background_images, duplicate_items, remove_items, device_visibility, spacing)):
                 raise ValueError("header content editing is available through its website view fields only")
             result = {
                 "options": _apply_global_customize_options(api, catalog, options or {}, website, database),
@@ -560,7 +623,12 @@ def edit_snippet(
                 images,
                 duplicate_items,
                 remove_items,
+                background_images,
             )
+            if device_visibility is not None:
+                result["device_visibility"] = set_device_visibility(selected, device_visibility)
+            if spacing is not None:
+                result["spacing"] = set_snippet_spacing(selected, spacing)
             if options:
                 result["options"] = apply_local_customize_options(catalog, selected, options)
             _call(
@@ -581,7 +649,12 @@ def edit_snippet(
                 images,
                 duplicate_items,
                 remove_items,
+                background_images,
             )
+            if device_visibility is not None:
+                result["device_visibility"] = set_device_visibility(selected, device_visibility)
+            if spacing is not None:
+                result["spacing"] = set_snippet_spacing(selected, spacing)
             if options:
                 result["options"] = apply_local_customize_options(catalog, selected, options)
             _save_page_view(view_id, root, website, database)
@@ -673,6 +746,25 @@ def _apply_global_customize_options(
         definition = _find_customize_definition(definitions, option_id)
         attrs = dict(definition["attributes"])
         selected_attrs = attrs
+        if requested is False and len(definition["choices"]) == 1:
+            disabled_data: list[tuple[bool, list[str], list[str], bool]] = []
+            for data_type, is_view in (("views", True), ("assets", False)):
+                attr_name = f"data-customize-website-{data_type}"
+                possible = list(
+                    dict.fromkeys(
+                        key
+                        for item in definition["choices"]
+                        for key in _split_data_keys(item["attributes"].get(attr_name))
+                    )
+                )
+                if possible:
+                    disabled_data.append(
+                        (is_view, [], possible, bool(attrs.get("data-reset-view-arch")))
+                    )
+            if disabled_data:
+                customize_data.extend(disabled_data)
+                applied[definition["id"]] = False
+                continue
         if definition["choices"]:
             wanted = str(requested).casefold()
             choice = next(
@@ -790,7 +882,7 @@ def _apply_customize_data(
     disable_ids = [int(item["id"]) for item in disable_records]
     if reset_view_arch and is_view_data:
         for record_id in disable_ids:
-            _call(model, "reset_arch", [[record_id]], {"mode": "hard"}, database)
+            _call_ui_void(model, "reset_arch", [record_id], {"mode": "hard"}, database)
     if enable_ids:
         _call(model, "write", [enable_ids, {"active": True}], {}, database)
     if disable_ids:
@@ -858,7 +950,15 @@ def list_customize_options(
 @tool_name("apply_customize_options")
 @odoo_versions("18.0")
 def apply_customize_options(
-    options: Annotated[dict[str, Any], Field(description="Option IDs and values returned by list_customize_options.")],
+    options: Annotated[
+        dict[str, Any],
+        Field(
+            description=(
+                "Option IDs and values returned by list_customize_options. A single-choice "
+                "website view/asset toggle may be set to false to disable that customization."
+            ),
+        ),
+    ],
     snippet: Annotated[
         str | None,
         Field(

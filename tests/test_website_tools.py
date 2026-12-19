@@ -18,6 +18,8 @@ customize_option_definitions = website_api.customize_option_definitions
 edit_snippet_elements = website_api.edit_snippet_elements
 parse_view_arch = website_api.parse_view_arch
 snippet_descriptions = website_api.snippet_descriptions
+set_device_visibility = website_api.set_device_visibility
+set_snippet_spacing = website_api.set_snippet_spacing
 
 website_18 = import_module("mcp_odoo.tools.website.18.tools")
 add_menu = website_18.add_menu
@@ -41,6 +43,12 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             self.assertIn("texts", parameters)
             self.assertNotIn("content", parameters)
             self.assertNotIn("formatting", parameters)
+
+    def test_snippet_tools_expose_semantic_background_image_mapping(self) -> None:
+        for function in (insert_snippet, website_18.edit_snippet):
+            self.assertIn("background_images", inspect.signature(function).parameters)
+            self.assertIn("device_visibility", inspect.signature(function).parameters)
+            self.assertIn("spacing", inspect.signature(function).parameters)
 
     def test_website_tools_are_registered_only_for_odoo_18(self) -> None:
         expected = {
@@ -366,6 +374,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 "text_0": (
                     '<strong onclick="alert(1)">safe</strong><script>alert(2)</script>'
                     '<img src="x" onerror="alert(3)"><code class="custom">print(1)</code>'
+                    '<span class="text-o-color-1 fw-bold fs-5 position-fixed" style="color:red">brand</span>'
                     '<a href="/about" target="_blank" title="About">link</a>'
                 )
             },
@@ -378,9 +387,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         paragraph = snippet.xpath(".//p")[0]
         self.assertEqual(
             serialize_inner_html(paragraph),
-            '<strong>safe</strong><code>print(1)</code><a href="/about" title="About">link</a>',
+            '<strong>safe</strong><code>print(1)</code><span class="text-o-color-1 fw-bold fs-5">brand</span>'
+            '<a href="/about" title="About">link</a>',
         )
-        self.assertFalse(snippet.xpath(".//script | .//img | .//*[@onclick] | .//*[@class]"))
+        self.assertFalse(snippet.xpath(".//script | .//img | .//*[@onclick] | .//*[@style]"))
 
     def test_inline_html_rejects_unsafe_link_schemes(self) -> None:
         snippet = parse_view_arch(
@@ -470,6 +480,50 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             "main",
         )
         self.assertEqual(applied, {"header-template": "Boxed"})
+
+    def test_false_disables_a_single_choice_website_view_toggle(self) -> None:
+        catalog = parse_view_arch(
+            """<root><div id="snippet_options"><div data-js="Header" data-selector="header">
+            <we-button title="Show/hide text element"
+                        data-customize-website-views="website.header_text_element"/>
+            </div></div></root>"""
+        )
+        with patch("mcp_odoo.tools.website._website_18._apply_customize_data") as customize:
+            applied = website_18._apply_global_customize_options(
+                MagicMock(), catalog, {"show-hide-text-element": False}, 1, "main"
+            )
+
+        self.assertEqual(applied, {"show-hide-text-element": False})
+        customize.assert_called_once_with(
+            True,
+            [],
+            ["website.header_text_element"],
+            False,
+            1,
+            "main",
+        )
+
+    def test_customize_data_uses_void_tolerant_calls_for_view_mutations(self) -> None:
+        records = [{"id": 12, "key": "website.option", "active": True}]
+        with (
+            patch("mcp_odoo.tools.website._website_18._call", return_value=records) as rpc,
+            patch("mcp_odoo.tools.website._website_18._call_ui_void") as ui_call,
+        ):
+            website_18._apply_customize_data(
+                True, [], ["website.option"], True, 1, "main"
+            )
+
+        rpc.assert_any_call(
+            "ir.ui.view",
+            "search_read",
+            [[("key", "in", ["website.option"]), "|", ("website_id", "=", 1), ("website_id", "=", False)]],
+            {"fields": ["id", "key", "active"], "context": {"active_test": False}},
+            "main",
+        )
+        rpc.assert_any_call(
+            "ir.ui.view", "write", [[12], {"active": False}], {}, "main"
+        )
+        ui_call.assert_called_once_with("ir.ui.view", "reset_arch", [12], {"mode": "hard"}, "main")
 
     def test_mega_menu_region_keys_are_validated(self) -> None:
         self.assertEqual(website_18._mega_menu_id("o_mega_menu_42"), 42)
@@ -572,6 +626,103 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertNotIn("ranges", snippet["text_fields"][0])
         self.assertEqual(snippet["links"][0]["value"], "/about")
         self.assertEqual(snippet["images"][0]["alt"], "Team")
+
+    def test_background_images_are_discovered_and_updated_without_changing_other_styles(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_carousel"><div class="carousel-item oe_img_bg" '
+            'style="background-image: url(\'/web/image/old.jpg\'); background-position: 50% 70%;">'
+            "<h2>Welcome</h2></div></section>"
+        )
+        page = parse_view_arch(
+            '<t><div id="wrap"><section data-snippet="s_carousel"><div '
+            'class="carousel-item oe_img_bg" style="background-image: url(\'/web/image/old.jpg\'); '
+            'background-position: 50% 70%;"><h2>Welcome</h2></div></section></div></t>'
+        )
+        description = snippet_descriptions(page)[0]
+        self.assertEqual(
+            description["background_images"],
+            [{"id": "background_image_0", "dom_index": 0, "value": "/web/image/old.jpg"}],
+        )
+
+        result = edit_snippet_elements(
+            snippet,
+            None,
+            None,
+            None,
+            None,
+            None,
+            {"background_image_0": 'https://cdn.example.com/hero"quoted.jpg'},
+        )
+
+        style = snippet.xpath(".//div")[0].get("style")
+        self.assertIn('background-image: url("https://cdn.example.com/hero\\"quoted.jpg")', style)
+        self.assertIn("background-position: 50% 70%", style)
+        self.assertEqual(result["background_images"], ["background_image_0"])
+
+    def test_background_image_urls_reject_unsafe_schemes_and_unknown_fields(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_cover"><div class="oe_img_bg" '
+            'style="background-image: url(/web/image/original.jpg)"></div></section>'
+        )
+        unsafe_values = (
+            "javascript:alert(1)",
+            "data:image/png;base64,abc",
+            "//cdn.example.com/image.jpg",
+        )
+        for value in unsafe_values:
+            with self.subTest(value=value), self.assertRaises(WebsiteApiError):
+                edit_snippet_elements(
+                    snippet, None, None, None, None, None, {"background_image_0": value}
+                )
+        with self.assertRaisesRegex(WebsiteApiError, "unknown background image"):
+            edit_snippet_elements(
+                snippet,
+                None,
+                None,
+                None,
+                None,
+                None,
+                {"background_image_1": "/web/image/x.jpg"},
+            )
+
+    def test_device_visibility_uses_odoo_responsive_classes_and_can_be_cleared(self) -> None:
+        snippet = parse_view_arch(
+            '<section class="s_text_block" data-snippet="s_text_block"><p>Welcome</p></section>'
+        )
+
+        self.assertEqual(set_device_visibility(snippet, "desktop"), "desktop")
+        self.assertTrue(
+            {"d-none", "d-lg-block", "o_snippet_mobile_invisible"}
+            <= set(snippet.get("class").split())
+        )
+        set_device_visibility(snippet, "mobile")
+        self.assertTrue(
+            {"d-lg-none", "o_snippet_desktop_invisible"}
+            <= set(snippet.get("class").split())
+        )
+        self.assertNotIn("d-none", snippet.get("class").split())
+        set_device_visibility(snippet, "all")
+        self.assertEqual(snippet.get("class"), "s_text_block")
+        with self.assertRaisesRegex(WebsiteApiError, "device_visibility"):
+            set_device_visibility(snippet, "tablet")
+
+    def test_snippet_spacing_updates_only_requested_edges_with_bounded_pixels(self) -> None:
+        snippet = parse_view_arch(
+            '<section class="pt80 pb80" style="color: red" data-snippet="s_image_text">'
+            "<p>Text</p></section>"
+        )
+
+        result = set_snippet_spacing(snippet, {"top": 24, "bottom": 0})
+
+        self.assertEqual(result, {"top": 24, "bottom": 0})
+        self.assertEqual(
+            snippet.get("style"),
+            "color: red; padding-top: 24px !important; padding-bottom: 0px !important",
+        )
+        self.assertIn("pt80 pb80", snippet.get("class"))
+        for invalid in ({"left": 20}, {"top": -1}, {"bottom": 257}, {"top": True}):
+            with self.subTest(invalid=invalid), self.assertRaises(WebsiteApiError):
+                set_snippet_spacing(snippet, invalid)
 
     def test_switch_theme_uses_the_odoo_choose_theme_action(self) -> None:
         with (

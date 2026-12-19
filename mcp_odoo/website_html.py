@@ -13,7 +13,40 @@ class InlineHtmlError(ValueError):
 
 
 _ALLOWED_INLINE_TAGS = frozenset(
-    {"a", "b", "strong", "i", "em", "u", "s", "del", "code", "br"}
+    {"a", "b", "strong", "i", "em", "u", "s", "del", "code", "br", "span"}
+)
+_ALLOWED_SPAN_CLASSES = frozenset(
+    {
+        "text-o-color-1",
+        "text-o-color-2",
+        "text-o-color-3",
+        "text-o-color-4",
+        "text-o-color-5",
+        "text-primary",
+        "text-secondary",
+        "text-success",
+        "text-info",
+        "text-warning",
+        "text-danger",
+        "text-light",
+        "text-dark",
+        "text-white",
+        "text-black",
+        "fw-bold",
+        "fw-semibold",
+        "fst-italic",
+        "text-decoration-underline",
+        "text-decoration-line-through",
+        "text-uppercase",
+        "text-lowercase",
+        "text-capitalize",
+        "fs-1",
+        "fs-2",
+        "fs-3",
+        "fs-4",
+        "fs-5",
+        "fs-6",
+    }
 )
 _DROP_CONTENT_TAGS = frozenset(
     {"embed", "iframe", "math", "noscript", "object", "script", "style", "svg", "template"}
@@ -49,6 +82,14 @@ def _copy_contents(
                 title = child.get("title")
                 if title is not None:
                     copied.set("title", title)
+            elif tag == "span":
+                classes = [
+                    token
+                    for token in (child.get("class") or "").split()
+                    if token in _ALLOWED_SPAN_CLASSES
+                ]
+                if classes:
+                    copied.set("class", " ".join(classes))
             _copy_contents(child, copied, safe_url)
         elif isinstance(child.tag, str):
             # Keep harmless text and safe descendants, but discard unsupported markup.

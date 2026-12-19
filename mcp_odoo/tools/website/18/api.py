@@ -310,6 +310,31 @@ def _style_value(style: str | None, name: str) -> str | None:
     return None
 
 
+def _background_image_url(element: etree._Element) -> str:
+    value = _style_value(element.get("style"), "background-image") or ""
+    match = re.search(
+        r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)]*))\s*\)",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    return next((part.strip() for part in match.groups() if part is not None), "")
+
+
+def _background_image_nodes(snippet: etree._Element) -> list[etree._Element]:
+    return [
+        node
+        for node in snippet.iter()
+        if isinstance(node.tag, str)
+        and not _hidden(node)
+        and (
+            "oe_img_bg" in _classes(node)
+            or _style_value(node.get("style"), "background-image") is not None
+        )
+    ]
+
+
 def snippet_descriptions(root: etree._Element) -> list[dict[str, Any]]:
     wrap = page_wrap(root)
     occurrences: dict[str, int] = {}
@@ -366,6 +391,16 @@ def snippet_descriptions(root: etree._Element) -> list[dict[str, Any]]:
                 }
             )
 
+        background_images = []
+        for dom_index, element in enumerate(_background_image_nodes(snippet)):
+            background_images.append(
+                {
+                    "id": f"background_image_{dom_index}",
+                    "dom_index": dom_index,
+                    "value": _background_image_url(element),
+                }
+            )
+
         named: dict[tuple[int, str], list[etree._Element]] = {}
         for element in snippet.xpath(".//*[@data-name]"):
             parent = element.getparent()
@@ -402,6 +437,7 @@ def snippet_descriptions(root: etree._Element) -> list[dict[str, Any]]:
                 "text_fields": text_fields,
                 "links": links,
                 "images": images,
+                "background_images": background_images,
                 "repeatable_items": repeatable,
             }
         )
@@ -698,6 +734,35 @@ def _set_classes(target: etree._Element, tokens: list[str], enabled: bool) -> No
         target.attrib.pop("class", None)
 
 
+def set_device_visibility(element: etree._Element, visibility: str) -> str:
+    """Set Odoo's editor device visibility classes on a snippet or region."""
+    if visibility not in {"all", "desktop", "mobile"}:
+        raise WebsiteApiError("device_visibility must be 'all', 'desktop', or 'mobile'")
+    classes = _classes(element)
+    mobile_marker = "o_snippet_mobile_invisible" in classes
+    desktop_marker = "o_snippet_desktop_invisible" in classes
+    if mobile_marker:
+        classes.difference_update({"d-none", "d-lg-block"})
+    if desktop_marker:
+        classes.discard("d-lg-none")
+    classes.difference_update(
+        {
+            "o_snippet_mobile_invisible",
+            "o_snippet_desktop_invisible",
+            "o_snippet_override_invisible",
+        }
+    )
+    if visibility == "desktop":
+        classes.update({"d-none", "d-lg-block", "o_snippet_mobile_invisible"})
+    elif visibility == "mobile":
+        classes.update({"d-lg-none", "o_snippet_desktop_invisible"})
+    if classes:
+        element.set("class", " ".join(sorted(classes)))
+    else:
+        element.attrib.pop("class", None)
+    return visibility
+
+
 def _set_style(target: etree._Element, property_name: str, value: str) -> None:
     styles: dict[str, str] = {}
     for declaration in str(target.get("style") or "").split(";"):
@@ -712,6 +777,20 @@ def _set_style(target: etree._Element, property_name: str, value: str) -> None:
         target.set("style", "; ".join(f"{key}: {raw}" for key, raw in styles.items()))
     else:
         target.attrib.pop("style", None)
+
+
+def set_snippet_spacing(element: etree._Element, spacing: dict[str, int]) -> dict[str, int]:
+    """Set bounded vertical padding on a selected snippet using semantic edges."""
+    if not spacing:
+        raise WebsiteApiError("spacing must not be empty")
+    invalid_edges = set(spacing) - {"top", "bottom"}
+    if invalid_edges:
+        raise WebsiteApiError(f"unknown spacing edge(s): {sorted(invalid_edges)}")
+    for edge, value in spacing.items():
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 256:
+            raise WebsiteApiError("spacing values must be integer pixels between 0 and 256")
+        _set_style(element, f"padding-{edge}", f"{value}px !important")
+    return dict(spacing)
 
 
 def _as_bool(value: Any) -> bool:
@@ -822,6 +901,7 @@ def edit_snippet_elements(
     images: dict[str, str] | None,
     duplicate_items: list[str] | None,
     remove_items: list[str] | None,
+    background_images: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     description = snippet_descriptions_from_element(snippet)
     text_nodes = [
@@ -868,6 +948,41 @@ def edit_snippet_elements(
             raise WebsiteApiError("image URLs must be non-empty HTTP(S) or relative Odoo URLs")
         current_images[field_id].set("src", url)
 
+    background_nodes = _background_image_nodes(snippet)
+    current_background_images = {
+        entry["id"]: background_nodes[entry["dom_index"]]
+        for entry in description["background_images"]
+        if entry["dom_index"] < len(background_nodes)
+    }
+    unknown_backgrounds = set(background_images or {}) - set(current_background_images)
+    if unknown_backgrounds:
+        raise WebsiteApiError(
+            f"unknown background image field(s): {sorted(unknown_backgrounds)}"
+        )
+    for field_id, value in (background_images or {}).items():
+        url = str(value).strip()
+        if not url or re.search(r"[\x00-\x1f\x7f]", url):
+            raise WebsiteApiError(
+                "background image URLs must be non-empty HTTP(S) or relative URLs"
+            )
+        try:
+            parsed = urlsplit(url)
+        except ValueError as exc:
+            raise WebsiteApiError("background image URL is malformed") from exc
+        if parsed.scheme.casefold() in {"http", "https"}:
+            if not parsed.netloc or parsed.username or parsed.password:
+                raise WebsiteApiError("background image URL must be a valid HTTP(S) URL")
+        elif parsed.scheme or url.startswith("//"):
+            raise WebsiteApiError(
+                "background image URLs must use HTTP(S) or a relative URL"
+            )
+        css_url = url.replace("\\", "\\\\").replace('"', '\\"')
+        _set_style(
+            current_background_images[field_id],
+            "background-image",
+            f'url("{css_url}")',
+        )
+
     named_elements = snippet.xpath(".//*[@data-name]")
     item_map = {
         item["id"]: named_elements[item["dom_index"]]
@@ -893,6 +1008,7 @@ def edit_snippet_elements(
     return {
         "texts": sorted((texts or {}).keys()),
         "options": {},
+        "background_images": sorted((background_images or {}).keys()),
     }
 
 
