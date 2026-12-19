@@ -204,6 +204,40 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         saved_tree = save_tree.call_args.args[1]
         self.assertEqual(saved_tree["children"][0]["fields"]["name"], "About")
 
+    def test_screenshot_mega_menu_must_belong_to_site_and_be_unambiguous(self) -> None:
+        tree = {
+            "fields": {"id": 1, "name": "Root", "is_mega_menu": False},
+            "children": [
+                {
+                    "fields": {"id": 8, "name": "Our services", "is_mega_menu": True},
+                    "children": [],
+                },
+                {
+                    "fields": {"id": 9, "name": "Contact", "is_mega_menu": False},
+                    "children": [],
+                },
+            ],
+        }
+        with patch("mcp_odoo.tools.website._website_18._menu_tree", return_value=tree):
+            self.assertEqual(
+                website_18._screenshot_mega_menu(1, 8, None),
+                {"id": 8, "name": "Our services"},
+            )
+            with self.assertRaisesRegex(ValueError, "not a mega menu"):
+                website_18._screenshot_mega_menu(1, 9, None)
+            with self.assertRaisesRegex(ValueError, "was not found"):
+                website_18._screenshot_mega_menu(1, 10, None)
+
+        tree["children"].append(
+            {
+                "fields": {"id": 11, "name": "Our services", "is_mega_menu": True},
+                "children": [],
+            }
+        )
+        with patch("mcp_odoo.tools.website._website_18._menu_tree", return_value=tree):
+            with self.assertRaisesRegex(ValueError, "multiple mega menus"):
+                website_18._screenshot_mega_menu(1, 8, None)
+
     def test_create_page_uses_website_new_page_not_a_view_arch_write(self) -> None:
         page = {
             "id": 21,
@@ -412,6 +446,37 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         url_input.last.dispatch_event.assert_called_once_with("change")
         apply_button.last.click.assert_not_called()
 
+    def test_open_mega_menu_waits_for_visible_panel(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser.page = MagicMock()
+        toggles = browser.page.locator.return_value
+        matches = toggles.filter.return_value
+        matches.count.return_value = 1
+        toggle = matches.first
+        panel = toggle.locator.return_value.locator.return_value
+        panel.count.return_value = 1
+
+        browser._open_mega_menu("Our services")
+
+        browser.page.locator.assert_called_once_with(
+            ".top_menu a.o_mega_menu_toggle:visible"
+        )
+        toggle.click.assert_called_once_with()
+        panel.wait_for.assert_called_once_with(state="visible", timeout=15_000)
+
+    def test_open_mega_menu_rejects_mobile_only_toggle_without_content(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser.page = MagicMock()
+        matches = browser.page.locator.return_value.filter.return_value
+        matches.count.return_value = 1
+        panel = matches.first.locator.return_value.locator.return_value
+        panel.count.return_value = 0
+
+        with self.assertRaisesRegex(WebsiteBrowserError, "desktop or tablet"):
+            browser._open_mega_menu("Our services")
+
+        matches.first.click.assert_not_called()
+
     def test_browser_bridge_runs_outside_the_fastmcp_event_loop_thread(self) -> None:
         fake = MagicMock()
         fake.__enter__.return_value = fake
@@ -454,6 +519,44 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(result.content[1].mimeType, "image/png")
         self.assertEqual(base64.b64decode(result.content[1].data), png)
 
+    def test_screenshot_opens_selected_mega_menu_in_viewport(self) -> None:
+        fake = MagicMock()
+        fake.__enter__.return_value = fake
+        png = b"\x89PNG\r\n\x1a\nimage-data"
+        fake.capture_page_screenshot.return_value = (
+            png,
+            {
+                "final_url": "https://odoo.example.com/about",
+                "viewport": {"width": 1440, "height": 1000},
+                "image": {"format": "png", "width": 1440, "height": 1000, "bytes": len(png)},
+                "full_page": False,
+                "snippet": None,
+                "occurrence": None,
+                "mega_menu": {"name": "Our services", "open": True},
+            },
+        )
+        with (
+            patch(
+                "mcp_odoo.tools.website._website_18._editor_target",
+                return_value=(1, "/about", {"id": 21, "name": "About"}),
+            ),
+            patch(
+                "mcp_odoo.tools.website._website_18._screenshot_mega_menu",
+                return_value={"id": 8, "name": "Our services"},
+            ) as resolve_menu,
+            patch("mcp_odoo.tools.website._website_18._browser", return_value=fake),
+        ):
+            result = screenshot_page(page_id=21, mega_menu_id=8)
+
+        resolve_menu.assert_called_once_with(1, 8, None)
+        fake.capture_page_screenshot.assert_called_once_with(
+            1, "/about", 1440, 1000, False, None, 0, 750, "Our services"
+        )
+        self.assertEqual(
+            result.structuredContent["mega_menu"],
+            {"id": 8, "name": "Our services", "open": True},
+        )
+
     def test_screenshot_rejects_partial_or_oversized_custom_viewport(self) -> None:
         with self.assertRaisesRegex(ValueError, "provided together"):
             screenshot_page(page_id=21, width=400)
@@ -461,6 +564,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             screenshot_page(page_id=21, width=300, height=500)
         with self.assertRaisesRegex(ValueError, "full_page cannot"):
             screenshot_page(page_id=21, full_page=True, snippet="s_text_block")
+        with self.assertRaisesRegex(ValueError, "cannot be used together"):
+            screenshot_page(page_id=21, snippet="s_text_block", mega_menu_id=8)
+        with self.assertRaisesRegex(ValueError, "full_page cannot"):
+            screenshot_page(page_id=21, full_page=True, mega_menu_id=8)
 
     def test_insert_snippet_uses_browser_editor_only(self) -> None:
         fake = MagicMock()

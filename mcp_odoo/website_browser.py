@@ -183,6 +183,7 @@ class WebsiteBrowser:
         snippet: str | None,
         occurrence: int,
         settle_ms: int,
+        mega_menu_name: str | None = None,
     ) -> tuple[bytes, dict[str, Any]]:
         """Capture a stable public preview after loading Odoo website assets."""
         self.page.set_viewport_size({"width": width, "height": height})
@@ -191,6 +192,8 @@ class WebsiteBrowser:
         if snippet is not None:
             target = self._snippet_root(snippet, occurrence)
             target.scroll_into_view_if_needed()
+        elif mega_menu_name is not None:
+            self._open_mega_menu(mega_menu_name)
 
         self.page.wait_for_timeout(settle_ms)
         if full_page and target is None:
@@ -278,7 +281,30 @@ class WebsiteBrowser:
             "full_page": full_page if target is None else False,
             "snippet": snippet,
             "occurrence": occurrence if snippet is not None else None,
+            "mega_menu": (
+                {"name": mega_menu_name, "open": True}
+                if mega_menu_name is not None
+                else None
+            ),
         }
+
+    def _open_mega_menu(self, name: str) -> None:
+        toggles = self.page.locator(".top_menu a.o_mega_menu_toggle:visible")
+        pattern = re.compile(rf"^\s*{re.escape(name)}\s*$")
+        matches = toggles.filter(has_text=pattern)
+        if matches.count() != 1:
+            raise WebsiteBrowserError(
+                f"mega menu {name!r} is not uniquely visible at this viewport"
+            )
+        toggle = matches.first
+        panel = toggle.locator("xpath=parent::*").locator(".o_mega_menu")
+        if panel.count() == 0:
+            raise WebsiteBrowserError(
+                f"mega menu {name!r} content is not rendered for this viewport; "
+                "use a desktop or tablet viewport"
+            )
+        toggle.click()
+        panel.wait_for(state="visible", timeout=15_000)
 
     def list_snippets(self, search: str | None = None, limit: int = 500) -> list[dict]:
         panel_cards = self.page.locator("#oe_snippets .oe_snippet")

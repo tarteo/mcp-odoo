@@ -339,6 +339,10 @@ def screenshot_page(
         Field(description="Optional snippet technical key to capture instead of the whole page."),
     ] = None,
     occurrence: SnippetOccurrence = 0,
+    mega_menu_id: Annotated[
+        int | None,
+        Field(description="Open this Odoo mega menu before capturing the viewport."),
+    ] = None,
     settle_ms: Annotated[
         int,
         Field(description="Additional render wait after images and fonts are ready, in milliseconds."),
@@ -360,25 +364,31 @@ def screenshot_page(
         raise ValueError("occurrence must not be negative")
     if snippet is not None and full_page:
         raise ValueError("full_page cannot be used together with snippet")
+    if mega_menu_id is not None and snippet is not None:
+        raise ValueError("mega_menu_id cannot be used together with snippet")
+    if mega_menu_id is not None and full_page:
+        raise ValueError("full_page cannot be used together with mega_menu_id")
 
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
+    mega_menu = _screenshot_mega_menu(website, mega_menu_id, database) if mega_menu_id is not None else None
+
     def capture(browser: WebsiteBrowser) -> tuple[bytes, dict[str, Any]]:
-        return browser.capture_page_screenshot(
-            website,
-            url,
-            width,
-            height,
-            full_page,
-            snippet,
-            occurrence,
-            settle_ms,
-        )
+        args = (website, url, width, height, full_page, snippet, occurrence, settle_ms)
+        if mega_menu is None:
+            return browser.capture_page_screenshot(*args)
+        return browser.capture_page_screenshot(*args, mega_menu["name"])
 
     with _editor_lock(website, url, database):
         image_data, capture_result = _run_browser(database, capture)
 
+    if mega_menu is not None:
+        capture_result["mega_menu"] = {
+            **capture_result.get("mega_menu", {}),
+            "id": mega_menu["id"],
+            "name": mega_menu["name"],
+        }
     metadata = {
         "website_id": website,
         "page_id": page["id"],
@@ -799,6 +809,32 @@ def _find_menu(node: dict, menu_id: int) -> dict | None:
         if found:
             return found
     return None
+
+
+def _screenshot_mega_menu(website_id: int, menu_id: int, database: str | None) -> dict:
+    tree = _menu_tree(website_id, database)
+    node = _find_menu(tree, menu_id)
+    if node is None:
+        raise ValueError(f"menu {menu_id} was not found on website {website_id}")
+    fields = node["fields"]
+    if not fields.get("is_mega_menu"):
+        raise ValueError(f"menu {menu_id} is not a mega menu")
+    matches: list[int] = []
+
+    def collect(current: dict) -> None:
+        current_fields = current["fields"]
+        if current_fields.get("is_mega_menu") and current_fields.get("name") == fields.get("name"):
+            matches.append(current_fields["id"])
+        for child in current["children"]:
+            collect(child)
+
+    collect(tree)
+    if len(matches) > 1:
+        raise ValueError(
+            f"mega menu {menu_id} cannot be targeted because multiple mega menus are named "
+            f"{fields.get('name')!r}; use distinct menu labels"
+        )
+    return {"id": fields["id"], "name": fields["name"]}
 
 
 def _remove_menu_node(node: dict, menu_id: int) -> dict | None:
