@@ -18,7 +18,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io/) server for wo
 - **Manage records** — search with Odoo domains and perform standard CRUD operations.
 - **Tool whitelist** — expose only the configured tools, including selected model methods from shared registry files, with three safe discovery/configuration tools always available.
 - **Version-aware tools** — select the implementation matching the configured Odoo version while keeping a stable MCP tool name.
-- **Website designer tools** — manage pages, menus, themes, snippets, content, and snippet customization. Browser-backed tools drive Odoo's real website editor instead of accepting raw view XML/HTML.
+- **Website designer tools** — manage pages, menus, themes, snippets, content, and snippet customization through Odoo's protected model APIs. Snippet discovery uses Odoo's combined QWeb views, and persistence uses `ir.ui.view.save` plus public website model methods.
 
 ## Configuration reference
 
@@ -37,7 +37,6 @@ Set `MCP_ODOO_RC` to the full path of a different config file. A configured data
 - `database` *(optional)* — default Odoo database name. If omitted, provide a `database` argument on every database operation and use a database-qualified resource URI. A per-request database overrides this default.
 - `username` *(required)* — Odoo user account.
 - `api_key` *(required)* — API key for that Odoo user. Treat it as a secret.
-- `password` *(optional; required for browser-backed website editor tools)* — interactive password for the same Odoo user. Odoo API keys cannot create a browser login session. Treat it as a secret and never use it through generic record tools.
 - `version` *(required)* — Odoo version: `18.0`, `19.0`, or `20.0`.
 
 **Tool access**
@@ -51,7 +50,7 @@ Set `MCP_ODOO_RC` to the full path of a different config file. A configured data
 
 - `log_level` *(optional, default `info`)* — `debug`, `info`, `warning`, or `error`.
 
-Use a dedicated Odoo user with only the access rights the MCP server needs. Keep `config.yaml` private and out of version control; never put API keys or `password` in client registration files or logs. `config_info` deliberately omits both credentials.
+Use a dedicated Odoo user with only the access rights the MCP server needs. Keep `config.yaml` private and out of version control; never put the API key in client registration files or logs. `config_info` deliberately omits it.
 
 ## Example `config.yaml`
 
@@ -61,8 +60,6 @@ url: https://company-a.odoo.example.com
 database: company_a_db
 username: mcp-company-a@example.com
 api_key: "replace-with-company-a-api-key"
-# Needed only when enabling browser-backed website editor tools.
-password: "replace-with-interactive-login-password"
 version: "18.0"
 
 registry:
@@ -153,23 +150,20 @@ Decorator order does not matter. Without `@tool_name`, the Python function name 
 
 ## Website designer
 
-Enable only the website tools needed for the MCP client. Website screenshot, snippet, and customization tools are available only for a connection with `version: "18.0"`.
+Enable only the website tools needed for the MCP client. Website snippet and customization tools are available only for a connection with `version: "18.0"`.
 
-- `screenshot_page`
 - `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
 - `list_customize_options` and `apply_customize_options` (plus inline Markdown/formatting in `insert_snippet` and `edit_snippet`)
 - `list_menus`, `add_menu`, `edit_menu`, `move_menu`, and `remove_menu`
 - `edit_website`
-- `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, and `optimize_seo`
+- `list_pages`, `create_page`, `edit_page` (name and URL), `publish_page`, `unpublish_page`, and `optimize_seo`
 - `list_theme_options`, `set_theme_options`, and `switch_theme`
 
-Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, inline toolbar commands, media and link controls, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs and reports current inline formatting ranges. In addition to normal page blocks, it returns the synthetic `o_header` region and one `o_mega_menu_<id>` region per editable mega menu, with `region`, menu ID, and menu label metadata. Use those keys with `list_customize_options`, `apply_customize_options`, and `edit_snippet`. Header selection exposes Odoo's live header template and component controls; mega-menu selection exposes the menu's layout controls and editable contents. Normal snippets use their technical key and zero-based occurrence. Header and mega-menu regions are not removable blocks; use the menu tools to remove or convert a menu.
+Snippet catalogue discovery reads Odoo's combined `website.snippets` QWeb view and `website.snippet_options` view through `ir.ui.view.get_combined_arch`. `list_page_snippets` reads the page's QWeb architecture through Odoo RPC and reports semantic text/link/image and repeatable-item IDs for regular page blocks. Header and mega-menu customization can be targeted as `o_header` or `o_mega_menu_<id>`; mega-menu content is read and written through the protected `website.menu` model.
 
-`insert_snippet` and `edit_snippet` accept separate `content` and `content_markdown` mappings. `content` remains literal text. Restricted `content_markdown` supports partial `**bold**`, `*italic*`, `~~strikethrough~~`, and `[label](URL)` without rendering or storing user-supplied HTML. For example, `{"content_markdown":{"text_0":"Welcome to **my company**"}}` selects only `my company` and invokes Odoo's Bold control. Escaped Markdown punctuation remains literal. A field cannot be present in both mappings.
+`insert_snippet` obtains the selected snippet template through its combined `ir.ui.view` architecture, applies semantic placement and edits, and persists the complete `#wrap` through `ir.ui.view.save`, the same method used by the website editor. `edit_snippet` and `remove_snippet` use that protected API path for regular blocks. Customize controls are extracted from Odoo's combined `website.snippet_options` metadata: local class/style/attribute controls mutate the selected snippet, while website variables/views/assets use `web_editor.assets.make_scss_customization` and protected model updates. The implementation never exposes raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors to MCP callers.
 
-The `formatting` mapping exposes Odoo's Inline Text toolbar semantically. A value applies to the whole text field and may contain `bold`, `italic`, `underline`, `strikethrough`, `color`, `background_color`, `alignment`, `text_style`, `font_size`, `list_style`, `link`, `remove_format`, `animate`, `highlight`, or `icon`. Add `ranges` to apply partial formatting by numeric `start`/`end` offsets (relative to the field's formatting `source_text`) or by `text` plus zero-based `occurrence`.
-
-`screenshot_page` provides visual verification without exposing a generic browser surface. It captures a page in authenticated public-preview mode, with `desktop`, `tablet`, or `mobile` viewport presets, optional custom dimensions, and `full_page` support. A semantic snippet key plus occurrence can capture just one inserted block. To capture an expanded Odoo mega menu, pass its `mega_menu_id` from `list_menus`; the viewport is captured with the menu open, including the header and page beneath it. Mega-menu captures require a desktop or tablet viewport where Odoo renders the menu panel and cannot be combined with `snippet` or `full_page`. The tool returns inline PNG image content and JSON metadata. It waits for Odoo assets, fonts, and images, and enforces limits on screenshot dimensions and encoded size. Treat screenshots as sensitive because they can include unpublished content.
+`insert_snippet` and `edit_snippet` expose one `texts` mapping. Every value accepts restricted inline Markdown: plain text, `**bold**`, `*italic*`, `~~strikethrough~~`, and `[label](URL)`. Escaped Markdown punctuation remains literal. The API path emits safe semantic elements (`strong`, `em`, `s`, and `a`) directly and does not accept raw HTML, separate literal-content input, or a separate formatting mapping.
 
 `edit_website` updates the website name, domain, logo, and favicon with one direct `website.write` call. Image values may be HTTP(S) URLs, `data:image/...;base64,...` values, raw base64, or an empty string to clear the image. Downloads and decoded images are size-limited; Odoo remains responsible for domain normalization and favicon conversion. Only image-presence metadata is returned, not binary data.
 
@@ -178,15 +172,16 @@ For a typical edit:
 1. Optionally use `edit_website` to set the website name, domain, logo, and favicon.
 2. `list_pages` to obtain `page_id` and `page_url`.
 3. `list_snippets` to select a snippet key; grouped snippets such as `s_instagram_page` and `s_company_team_detail` include their group.
-4. `list_customize_options` for the snippet's live Odoo UI options.
-5. `insert_snippet`; use `before`, `after`, or `inside` with `target_snippet` for semantic placement. `o_header` and `o_mega_menu_<id>` can be used as anchors when Odoo exposes a legal `data-drop-near` / `data-drop-in` zone there; otherwise insertion is rejected.
-6. `list_page_snippets` to discover page blocks plus the `o_header` and `o_mega_menu_<id>` regions, including text, link, image, and repeatable-item IDs.
-7. `list_customize_options` with `o_header` or a mega-menu region key to inspect its live Odoo controls; `apply_customize_options` or `edit_snippet` can then switch the header template, toggle header elements, adjust mega-menu layout, or edit its fields. `edit_snippet` supports literal text, Markdown, semantic formatting, links, images, and repeatable-item controls.
-8. `screenshot_page` with a responsive viewport, semantic snippet target, or `mega_menu_id` to inspect the rendered result.
+4. Optionally use `list_customize_options` to inspect a snippet's live Odoo UI options.
+5. `insert_snippet`; use top-level append/position or `before` / `after` / `inside` with a semantic target. The `texts` mapping accepts Markdown; links, images, options, and repeatable items are all API-backed.
+6. `list_page_snippets` to discover regular page blocks, including text, link, image, and repeatable-item IDs.
+7. `list_customize_options` with `o_header` or an `o_mega_menu_<id>` from `list_menus` to inspect protected structural customization metadata. `apply_customize_options` or `edit_snippet` can switch header views and theme variables or edit mega-menu fields.
 
 Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon.
 
-The browser tools require `password` and an internal Odoo user with website editor/designer rights. They create a fresh isolated browser context for each operation. To select a particular Chromium binary, set `MCP_ODOO_BROWSER_EXECUTABLE` to its absolute path; otherwise the installed Playwright Chromium or a system `chromium`/`google-chrome` is used. Odoo 2FA-dependent interactive login is not automated; use a suitable dedicated editor account with the required restrictions in place.
+Website tools use the configured API key and require an internal Odoo user with website editor/designer rights. Snippet metadata and options are read from Odoo's combined QWeb view architectures through protected model APIs.
+
+Playwright MCP can be used separately to confirm the visual result.
 
 ## Run locally
 
@@ -195,10 +190,7 @@ Create a virtual environment and install the dependencies:
 ```sh
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/playwright install chromium
 ```
-
-If Chromium's system dependencies are missing, use `.venv/bin/playwright install --with-deps chromium`. The Docker image installs Chromium and its dependencies during its build.
 
 With `config.yaml` at the default path, start the stdio server with:
 
@@ -270,7 +262,7 @@ Replace `/home/<you>` with the absolute path to your home directory; `~` is not 
 The server exposes a standard MCP surface.
 
 - **tools/** — high-level actions:
-  - `config_info` — show the config file path, connection details, and whitelist; never return the API key or `password`.
+  - `config_info` — show the config file path, connection details, and whitelist; never return the API key.
   - `list_models` — search models by technical name or label (`search`, case-insensitive substring). `limit` defaults to 50 and is capped at 200; `database` optionally selects the target database.
   - `get_model_fields` — inspect a model's fields and metadata, filtered by `search` on field name or label. `limit` defaults to 50 and is capped at 200; `database` optionally selects the target database.
   - `read_messages` — read chatter messages (newest first) of a record on a `mail.thread` model. `limit` defaults to 20 and is capped at 100; `offset` defaults to 0.
@@ -283,7 +275,7 @@ The server exposes a standard MCP surface.
   - `update_record` — update a record by model and record ID using a field/value mapping.
   - `delete_record` — delete a record by model and record ID. Deletion is permanent in Odoo.
   - `exec` — invoke a method by model and method name, with optional record `ids` and named `params`. For example, `exec("sale.order", "action_confirm", ids=[42])` calls the method on that order. Odoo 20's JSON-2 API accepts named method parameters; supply them in `params` rather than as positional arguments. This tool is available only when `exec` is in the whitelist and may cause arbitrary business side effects.
-  - **Website tools** — `edit_website`, `screenshot_page`, `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, and `switch_theme`. Browser-backed screenshot/snippet/customization tools require `password`; model-backed menu/page/theme/settings mutation tools still use the configured RPC account.
+  - **Website tools** — `edit_website`, `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, and `switch_theme`. Snippet discovery and mutations use the configured RPC account and protected Odoo model APIs.
   - Registry methods — one typed tool per whitelisted `model.method` entry, named `odoo_<model>_<method>` with dots replaced by underscores. Their descriptions and input schemas come from the versioned core registry and any additional registry files listed in `registry`.
 
 - **resources/** — read-only record views:

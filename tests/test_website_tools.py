@@ -1,12 +1,18 @@
 import base64
-import threading
+import inspect
 import unittest
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from mcp_odoo.config import parse_config
-from mcp_odoo.website_browser import WebsiteBrowser, WebsiteBrowserError
+from mcp_odoo.website_api import (
+    apply_local_customize_options,
+    customize_option_definitions,
+    edit_snippet_elements,
+    parse_view_arch,
+    snippet_descriptions,
+)
 from mcp_odoo.website_inline import parse_inline_markdown
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
@@ -18,18 +24,26 @@ create_page = website_18.create_page
 edit_page = website_18.edit_page
 edit_website = website_18.edit_website
 insert_snippet = website_18.insert_snippet
+list_page_snippets = website_18.list_page_snippets
 list_pages = website_18.list_pages
+list_snippets = website_18.list_snippets
 optimize_seo = website_18.optimize_seo
 publish_page = website_18.publish_page
-screenshot_page = website_18.screenshot_page
 set_theme_options = website_18.set_theme_options
 switch_theme = website_18.switch_theme
 
 
 class WebsiteToolRegistryTests(unittest.TestCase):
+    def test_snippet_text_contract_exposes_only_texts_mapping(self) -> None:
+        for function in (insert_snippet, website_18.edit_snippet):
+            parameters = inspect.signature(function).parameters
+            self.assertIn("texts", parameters)
+            self.assertNotIn("content", parameters)
+            self.assertNotIn("content_markdown", parameters)
+            self.assertNotIn("formatting", parameters)
+
     def test_website_tools_are_registered_only_for_odoo_18(self) -> None:
         expected = {
-            "screenshot_page",
             "list_snippets",
             "list_page_snippets",
             "insert_snippet",
@@ -53,27 +67,26 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             "set_theme_options",
             "switch_theme",
         }
-        self.assertTrue(expected <= set(tools_for_version(BUILTIN_TOOLS, "18.0")))
+        selected = set(tools_for_version(BUILTIN_TOOLS, "18.0"))
+        self.assertTrue(expected <= selected)
+        self.assertNotIn("screenshot_page", selected)
         self.assertTrue(expected.isdisjoint(tools_for_version(BUILTIN_TOOLS, "19.0")))
         self.assertTrue(expected.isdisjoint(tools_for_version(BUILTIN_TOOLS, "20.0")))
 
-    def test_password_is_optional_and_not_public_config(self) -> None:
+    def test_api_key_is_not_public_config(self) -> None:
         config = parse_config(
             {
                 "url": "https://odoo.example.com",
                 "database": "main",
                 "username": "editor",
                 "api_key": "api-secret",
-                "password": "browser-secret",
                 "version": "18.0",
                 "whitelist": [],
             },
             Path("/tmp/config.yaml"),
         )
-        self.assertEqual(config.instance.password, "browser-secret")
         with patch("mcp_odoo.tools.common._cfg", return_value=config):
             info = config_info()
-        self.assertNotIn("browser-secret", repr(info))
         self.assertNotIn("api-secret", repr(info))
 
 
@@ -204,40 +217,6 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         saved_tree = save_tree.call_args.args[1]
         self.assertEqual(saved_tree["children"][0]["fields"]["name"], "About")
 
-    def test_screenshot_mega_menu_must_belong_to_site_and_be_unambiguous(self) -> None:
-        tree = {
-            "fields": {"id": 1, "name": "Root", "is_mega_menu": False},
-            "children": [
-                {
-                    "fields": {"id": 8, "name": "Our services", "is_mega_menu": True},
-                    "children": [],
-                },
-                {
-                    "fields": {"id": 9, "name": "Contact", "is_mega_menu": False},
-                    "children": [],
-                },
-            ],
-        }
-        with patch("mcp_odoo.tools.website._website_18._menu_tree", return_value=tree):
-            self.assertEqual(
-                website_18._screenshot_mega_menu(1, 8, None),
-                {"id": 8, "name": "Our services"},
-            )
-            with self.assertRaisesRegex(ValueError, "not a mega menu"):
-                website_18._screenshot_mega_menu(1, 9, None)
-            with self.assertRaisesRegex(ValueError, "was not found"):
-                website_18._screenshot_mega_menu(1, 10, None)
-
-        tree["children"].append(
-            {
-                "fields": {"id": 11, "name": "Our services", "is_mega_menu": True},
-                "children": [],
-            }
-        )
-        with patch("mcp_odoo.tools.website._website_18._menu_tree", return_value=tree):
-            with self.assertRaisesRegex(ValueError, "multiple mega menus"):
-                website_18._screenshot_mega_menu(1, 8, None)
-
     def test_create_page_uses_website_new_page_not_a_view_arch_write(self) -> None:
         page = {
             "id": 21,
@@ -274,23 +253,23 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         )
         self.assertFalse(raw_call.called)
 
-    def test_edit_page_maps_public_visibility_semantically(self) -> None:
+    def test_edit_page_updates_only_name_and_url(self) -> None:
         with (
             patch(
                 "mcp_odoo.tools.website._website_18._page_record",
                 side_effect=[
                     {"id": 21, "url": "/old"},
-                    {"id": 21, "url": "/new", "visibility": ""},
+                    {"id": 21, "url": "/new"},
                 ],
             ),
             patch("mcp_odoo.tools.website._website_18._call") as raw_call,
         ):
-            edit_page(page_id=21, url="/new", visibility="public")
+            edit_page(page_id=21, url="/new")
 
         raw_call.assert_called_once_with(
             "website.page",
             "write",
-            [[21], {"url": "/new", "visibility": ""}],
+            [[21], {"url": "/new"}],
             {},
             None,
         )
@@ -373,277 +352,184 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             ],
         )
 
-    def test_markdown_edit_uses_character_ranges_through_toolbar(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser._replace_text_field = MagicMock(return_value=MagicMock())
-        browser._select_text_range = MagicMock()
-        browser._click_toolbar_command = MagicMock()
-        browser._apply_inline_formatting = MagicMock()
-
-        field = {"id": "text_0", "dom_index": 0}
-        browser._edit_text_fields(
-            "s_text_block",
-            0,
-            [field],
+    def test_texts_accept_markdown_and_emit_semantic_markup(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p>Welcome</p><p>Second</p></section>'
+        )
+        result = edit_snippet_elements(
+            snippet,
+            {
+                "text_0": "Welcome to **my company**",
+                "text_1": "Visit [our site](https://example.com)",
+            },
             None,
-            {"text_0": "Welcome to **my company**"},
+            None,
+            None,
             None,
         )
+        self.assertEqual(result["texts"], ["text_0", "text_1"])
+        self.assertEqual("".join(snippet.itertext()), "Welcome to my companyVisit our site")
+        self.assertTrue(snippet.xpath('.//strong[text()="my company"]'))
+        self.assertTrue(snippet.xpath('.//a[@href="https://example.com"]'))
 
-        browser._replace_text_field.assert_called_once_with(
-            "s_text_block", 0, field, "Welcome to my company"
+    def test_snippet_options_are_derived_from_odoo_catalog(self) -> None:
+        catalog = parse_view_arch(
+            """<root><div id="snippet_options">
+            <div data-js="Layout" data-selector="section">
+              <we-select data-name="width" string="Width">
+                <we-button data-select-class="w-50">Half</we-button>
+                <we-button data-select-class="w-100">Full</we-button>
+              </we-select>
+            </div></div></root>"""
         )
-        browser._apply_inline_formatting.assert_called_once_with(
-            browser._replace_text_field.return_value,
-            11,
-            21,
-            {"bold": True},
+        snippet = parse_view_arch(
+            '<section class="s_text_block w-50" data-snippet="s_text_block"><p>Hello</p></section>'
         )
+        definitions = customize_option_definitions(catalog, snippet)
+        self.assertEqual(definitions[0]["id"], "width")
+        applied = apply_local_customize_options(catalog, snippet, {"width": "Full"})
+        self.assertEqual(applied, {"width": "Full"})
+        self.assertIn("w-100", snippet.get("class"))
+        self.assertNotIn("w-50", snippet.get("class"))
 
-    def test_color_customization_accepts_rgb_and_rejects_transparent_rgba(self) -> None:
-        self.assertEqual(WebsiteBrowser._color_input_value("rgb(255, 128, 1)"), "#FF8001")
-        self.assertEqual(WebsiteBrowser._color_input_value("rgb(100%, 0%, 50%)"), "#FF0080")
-        self.assertEqual(WebsiteBrowser._color_input_value("#123456"), "#123456")
-        with self.assertRaisesRegex(WebsiteBrowserError, "fully opaque"):
-            WebsiteBrowser._color_input_value("rgba(1, 2, 3, 0.5)")
-
-    def test_inline_link_tools_apply_without_apply_button(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser.page = MagicMock()
-        browser.frame = MagicMock()
-        root = MagicMock()
-        anchor = MagicMock()
-        root.locator.return_value.nth.return_value = anchor
-        anchor.evaluate.side_effect = ["", ["/new-home", True]]
-        browser._select_snippet = MagicMock(return_value=root)
-
-        edit_link = browser.frame.locator.return_value
-        edit_link.count.return_value = 1
-        edit_link.last = MagicMock()
-        url_input = browser.page.locator.return_value
-        url_input.last = MagicMock()
-        url_input.count.side_effect = lambda: 0
-        apply_button = MagicMock()
-        apply_button.count.return_value = 0
-
-        def page_locator(selector):
-            if selector == "#o_link_dialog_url_input:visible":
-                return url_input
-            if selector == '[role="dialog"] button':
-                result = MagicMock()
-                result.filter.return_value = apply_button
-                return result
-            result = MagicMock()
-            result.count.return_value = 0
-            return result
-
-        browser.page.locator.side_effect = page_locator
-        browser.page.wait_for_timeout = MagicMock()
-
-        browser._edit_link("s_text_block", 0, {"dom_index": 0}, "/new-home")
-
-        url_input.last.fill.assert_called_once_with("/new-home")
-        url_input.last.dispatch_event.assert_called_once_with("change")
-        apply_button.last.click.assert_not_called()
-
-    def test_header_region_uses_website_header_editor_target(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser.frame = MagicMock()
-        matches = browser.frame.locator.return_value
-        matches.count.return_value = 1
-        root = matches.nth.return_value
-        root.locator.return_value.count.return_value = 0
-
-        self.assertIs(browser._snippet_root("o_header", 0), root)
-        browser.frame.locator.assert_called_once_with(
-            "#wrapwrap > header#top, #wrapwrap > header"
+    def test_global_options_use_scss_and_theme_protected_apis(self) -> None:
+        catalog = parse_view_arch(
+            """<root><div id="snippet_options"><div data-js="Header" data-selector="header">
+            <we-select data-name="header-template" data-variable="header-template" string="Template">
+              <we-button data-customize-website-variable="'default'" data-customize-website-views="website.template_header_default">Default</we-button>
+              <we-button data-customize-website-variable="'boxed'" data-customize-website-views="website.template_header_boxed">Boxed</we-button>
+            </we-select></div></div></root>"""
         )
-
-    def test_mega_menu_region_opens_editor_panel_by_menu_id(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser.frame = MagicMock()
-        matches = browser.frame.locator.return_value
-        matches.count.return_value = 1
-        panel = matches.nth.return_value
-        panel.is_visible.return_value = False
-        toggle = panel.locator.return_value.locator.return_value.first
-
-        self.assertIs(browser._snippet_root("o_mega_menu_8", 0), panel)
-        browser.frame.locator.assert_called_once_with(
-            '.o_mega_menu[data-oe-model="website.menu"][data-oe-id="8"]'
-        )
-        panel.locator.assert_called_once_with("xpath=parent::*")
-        toggle.click.assert_called_once_with(force=True)
-        panel.wait_for.assert_called_once_with(state="visible", timeout=15_000)
-
-    def test_mega_menu_region_keys_are_stable_and_validated(self) -> None:
-        self.assertEqual(WebsiteBrowser._mega_menu_id("o_mega_menu_42"), 42)
-        self.assertIsNone(WebsiteBrowser._mega_menu_id("s_text_block"))
-        with self.assertRaisesRegex(WebsiteBrowserError, "invalid mega-menu"):
-            WebsiteBrowser._mega_menu_id("o_mega_menu_not-an-id")
-
-    def test_structural_header_and_mega_menu_regions_cannot_be_removed(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser._select_snippet = MagicMock()
-        with self.assertRaisesRegex(WebsiteBrowserError, "cannot be removed"):
-            browser.remove_snippet("o_header", 0)
-        with self.assertRaisesRegex(WebsiteBrowserError, "cannot be removed"):
-            browser.remove_snippet("o_mega_menu_8", 0)
-        browser._select_snippet.assert_not_called()
-
-    def test_open_mega_menu_waits_for_visible_panel(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser.page = MagicMock()
-        toggles = browser.page.locator.return_value
-        matches = toggles.filter.return_value
-        matches.count.return_value = 1
-        toggle = matches.first
-        panel = toggle.locator.return_value.locator.return_value
-        panel.count.return_value = 1
-
-        browser._open_mega_menu("Our services")
-
-        browser.page.locator.assert_called_once_with(
-            ".top_menu a.o_mega_menu_toggle:visible"
-        )
-        toggle.click.assert_called_once_with()
-        panel.wait_for.assert_called_once_with(state="visible", timeout=15_000)
-
-    def test_open_mega_menu_rejects_mobile_only_toggle_without_content(self) -> None:
-        browser = object.__new__(WebsiteBrowser)
-        browser.page = MagicMock()
-        matches = browser.page.locator.return_value.filter.return_value
-        matches.count.return_value = 1
-        panel = matches.first.locator.return_value.locator.return_value
-        panel.count.return_value = 0
-
-        with self.assertRaisesRegex(WebsiteBrowserError, "desktop or tablet"):
-            browser._open_mega_menu("Our services")
-
-        matches.first.click.assert_not_called()
-
-    def test_browser_bridge_runs_outside_the_fastmcp_event_loop_thread(self) -> None:
-        fake = MagicMock()
-        fake.__enter__.return_value = fake
-        main_thread = threading.get_ident()
-        with patch("mcp_odoo.tools.website._website_18._browser", return_value=fake):
-            worker_thread = website_18._run_browser(
-                None, lambda browser: threading.get_ident()
+        api = MagicMock()
+        with (
+            patch("mcp_odoo.tools.website._website_18._call_ui_void") as scss,
+            patch("mcp_odoo.tools.website._website_18._apply_customize_data") as customize,
+        ):
+            applied = website_18._apply_global_customize_options(
+                api, catalog, {"header-template": "Boxed"}, 1, "main"
             )
-        self.assertNotEqual(worker_thread, main_thread)
 
-    def test_screenshot_returns_inline_png_and_metadata(self) -> None:
-        fake = MagicMock()
-        fake.__enter__.return_value = fake
-        png = b"\x89PNG\r\n\x1a\nimage-data"
-        fake.capture_page_screenshot.return_value = (
-            png,
+        scss.assert_called_once_with(
+            "web_editor.assets",
+            "make_scss_customization",
+            None,
             {
-                "final_url": "https://odoo.example.com/about",
-                "viewport": {"width": 390, "height": 844},
-                "image": {"format": "png", "width": 390, "height": 844, "bytes": len(png)},
-                "full_page": False,
-                "snippet": None,
-                "occurrence": None,
+                "url": "/website/static/src/scss/options/user_values.scss",
+                "values": {"header-template": "'boxed'"},
+                "context": {"website_id": 1},
             },
+            "main",
         )
-        with (
-            patch(
-                "mcp_odoo.tools.website._website_18._editor_target",
-                return_value=(1, "/about", {"id": 21, "name": "About", "website_published": True}),
-            ),
-            patch("mcp_odoo.tools.website._website_18._browser", return_value=fake),
-        ):
-            result = screenshot_page(page_id=21, viewport="mobile")
-
-        fake.capture_page_screenshot.assert_called_once_with(
-            1, "/about", 390, 844, False, None, 0, 750
+        customize.assert_called_once_with(
+            True,
+            ["website.template_header_boxed"],
+            ["website.template_header_default"],
+            False,
+            1,
+            "main",
         )
-        self.assertEqual(result.structuredContent["page_id"], 21)
-        self.assertEqual(result.content[1].type, "image")
-        self.assertEqual(result.content[1].mimeType, "image/png")
-        self.assertEqual(base64.b64decode(result.content[1].data), png)
+        self.assertEqual(applied, {"header-template": "Boxed"})
 
-    def test_screenshot_opens_selected_mega_menu_in_viewport(self) -> None:
-        fake = MagicMock()
-        fake.__enter__.return_value = fake
-        png = b"\x89PNG\r\n\x1a\nimage-data"
-        fake.capture_page_screenshot.return_value = (
-            png,
+    def test_mega_menu_region_keys_are_validated(self) -> None:
+        self.assertEqual(website_18._mega_menu_id("o_mega_menu_42"), 42)
+        with self.assertRaisesRegex(ValueError, "invalid mega-menu"):
+            website_18._mega_menu_id("o_mega_menu_not-an-id")
+
+    def test_page_view_save_uses_odoo_editor_contract(self) -> None:
+        root = parse_view_arch(
+            '<t><div id="wrap" class="oe_structure"><section data-snippet="s_text_block"><p>Hello</p></section></div></t>'
+        )
+        with patch("mcp_odoo.tools.website._website_18._call_ui_void") as save:
+            website_18._save_page_view(50, root, 1, "test-odoo-mcp")
+
+        save.assert_called_once_with(
+            "ir.ui.view",
+            "save",
+            [50],
             {
-                "final_url": "https://odoo.example.com/about",
-                "viewport": {"width": 1440, "height": 1000},
-                "image": {"format": "png", "width": 1440, "height": 1000, "bytes": len(png)},
-                "full_page": False,
-                "snippet": None,
-                "occurrence": None,
-                "mega_menu": {"name": "Our services", "open": True},
+                "value": '<div id="wrap" class="oe_structure"><section data-snippet="s_text_block"><p>Hello</p></section></div>',
+                "xpath": "//*[@id='wrap']",
+                "context": {"website_id": 1, "delay_translations": False},
             },
+            "test-odoo-mcp",
         )
+
+    def test_list_snippets_uses_odoo_web_api_without_a_browser(self) -> None:
+        api = MagicMock()
+        api.list_snippets.return_value = [
+            {"name": "Team", "key": "s_company_team_detail", "kind": "snippet"}
+        ]
         with (
             patch(
                 "mcp_odoo.tools.website._website_18._editor_target",
-                return_value=(1, "/about", {"id": 21, "name": "About"}),
+                return_value=(1, "/", None),
             ),
-            patch(
-                "mcp_odoo.tools.website._website_18._screenshot_mega_menu",
-                return_value={"id": 8, "name": "Our services"},
-            ) as resolve_menu,
-            patch("mcp_odoo.tools.website._website_18._browser", return_value=fake),
+            patch("mcp_odoo.tools.website._website_18._website_api", return_value=api),
         ):
-            result = screenshot_page(page_id=21, mega_menu_id=8)
+            result = list_snippets(search="team", limit=25)
 
-        resolve_menu.assert_called_once_with(1, 8, None)
-        fake.capture_page_screenshot.assert_called_once_with(
-            1, "/about", 1440, 1000, False, None, 0, 750, "Our services"
+        api.list_snippets.assert_called_once_with(1, search="team", limit=25)
+        self.assertEqual(result["snippets"][0]["key"], "s_company_team_detail")
+
+    def test_insert_snippet_uses_ir_ui_view_save_without_a_browser(self) -> None:
+        page = {"id": 21, "view_id": [50, "About"]}
+        root = parse_view_arch(
+            '<t t-name="website.about"><div id="wrap" class="oe_structure oe_empty"/></t>'
         )
-        self.assertEqual(
-            result.structuredContent["mega_menu"],
-            {"id": 8, "name": "Our services", "open": True},
+        source = parse_view_arch(
+            '<section class="s_text_block" data-snippet="s_text_block"><p>Default</p><p>Second</p></section>'
         )
-
-    def test_screenshot_rejects_partial_or_oversized_custom_viewport(self) -> None:
-        with self.assertRaisesRegex(ValueError, "provided together"):
-            screenshot_page(page_id=21, width=400)
-        with self.assertRaisesRegex(ValueError, "between 320 and 2560"):
-            screenshot_page(page_id=21, width=300, height=500)
-        with self.assertRaisesRegex(ValueError, "full_page cannot"):
-            screenshot_page(page_id=21, full_page=True, snippet="s_text_block")
-        with self.assertRaisesRegex(ValueError, "cannot be used together"):
-            screenshot_page(page_id=21, snippet="s_text_block", mega_menu_id=8)
-        with self.assertRaisesRegex(ValueError, "full_page cannot"):
-            screenshot_page(page_id=21, full_page=True, mega_menu_id=8)
-
-    def test_insert_snippet_uses_browser_editor_only(self) -> None:
-        fake = MagicMock()
-        fake.__enter__.return_value = fake
-        fake.insert_snippet.return_value = {"snippet": "s_instagram_page", "occurrence": 0, "saved": True}
+        api = MagicMock()
+        catalog = MagicMock()
+        api.render_snippet_catalog.return_value = catalog
+        api.snippet_source_from_catalog.return_value = source
         with (
             patch(
                 "mcp_odoo.tools.website._website_18._editor_target",
-                return_value=(1, "/about", {"id": 21}),
+                return_value=(1, "/about", page),
             ),
-            patch("mcp_odoo.tools.website._website_18._browser", return_value=fake),
-            patch("mcp_odoo.tools.website._website_18._call") as raw_call,
-            patch("mcp_odoo.tools.website._website_18._call_public") as public_call,
+            patch("mcp_odoo.tools.website._website_18._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18._page_view_arch", return_value=(50, root)),
+            patch("mcp_odoo.tools.website._website_18._save_page_view") as save_view,
         ):
             result = insert_snippet(
-                "s_instagram_page",
+                "s_text_block",
                 page_id=21,
-                options={"set-instagram-page": "odoo.official"},
-                content_markdown={"text_0": "Follow **our company**"},
-                formatting={"text_0": {"alignment": "center"}},
+                texts={"text_0": "Welcome", "text_1": "Read **more**"},
             )
 
+        api.render_snippet_catalog.assert_called_once_with(1)
+        api.snippet_source_from_catalog.assert_called_once_with(catalog, "s_text_block")
+        save_view.assert_called_once_with(50, root, 1, None)
         self.assertTrue(result["saved"])
-        fake.open_editor.assert_called_once_with(1, "/about")
-        fake.insert_snippet.assert_called_once()
-        call_args = fake.insert_snippet.call_args.args
-        self.assertEqual(call_args[6], None)
-        self.assertEqual(call_args[7], {"text_0": "Follow **our company**"})
-        self.assertEqual(call_args[8], {"text_0": {"alignment": "center"}})
-        self.assertFalse(raw_call.called)
-        self.assertFalse(public_call.called)
+        rendered = snippet_descriptions(root)[0]
+        self.assertEqual(rendered["text_fields"][0]["value"], "Welcome")
+        self.assertEqual(rendered["text_fields"][1]["value"], "Read more")
+        self.assertTrue(
+            any(run.get("bold") for run in rendered["text_fields"][1]["formatting"]["ranges"])
+        )
+
+    def test_page_snippet_inspection_reads_regular_blocks_from_view_arch(self) -> None:
+        page = {"id": 21, "view_id": [50, "About"]}
+        root = parse_view_arch(
+            """<t><div id="wrap" class="oe_structure">
+            <section data-snippet="s_text_block" data-name="Text"><p>Hello <strong>team</strong></p><a href="/about">More</a><img src="/image" alt="Team"/></section>
+            </div></t>"""
+        )
+        with (
+            patch(
+                "mcp_odoo.tools.website._website_18._editor_target",
+                return_value=(1, "/about", page),
+            ),
+            patch("mcp_odoo.tools.website._website_18._page_view_arch", return_value=(50, root)),
+        ):
+            result = list_page_snippets(page_id=21)
+
+        snippet = result["snippets"][0]
+        self.assertEqual(snippet["key"], "s_text_block")
+        self.assertEqual([field["id"] for field in snippet["text_fields"]], ["text_0", "text_1"])
+        self.assertEqual(snippet["links"][0]["value"], "/about")
+        self.assertEqual(snippet["images"][0]["alt"], "Team")
 
     def test_switch_theme_uses_the_odoo_choose_theme_action(self) -> None:
         with (

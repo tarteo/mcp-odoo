@@ -65,13 +65,6 @@ whitelist: []
         self.assertEqual(config.instance.database, "main")
         self.assertEqual(config.whitelist, frozenset())
 
-    def test_password_is_optional_and_must_be_a_non_empty_string(self) -> None:
-        self.assertIsNone(self.parse().instance.password)
-        self.assertEqual(self.parse({"password": "browser-secret"}).instance.password, "browser-secret")
-        for value in ("", "  ", 1):
-            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "password"):
-                self.parse({"password": value})
-
     def test_database_can_be_omitted_for_per_request_selection(self) -> None:
         values = dict(self.instance)
         values.pop("database")

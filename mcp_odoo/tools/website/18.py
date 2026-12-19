@@ -1,31 +1,38 @@
 """Odoo 18 website design tools.
 
-Browser-backed tools drive Odoo's actual website editor. Model-backed tools use
-the same menu, page, publication, theme, and asset methods as the UI.
+All website designer operations use protected Odoo model/web APIs. Snippet
+edits call the same ``ir.ui.view.save`` contract as Odoo's website editor.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
-import json
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Annotated, Any, Callable, Literal, TypeVar
+from typing import Annotated, Any, Literal
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from mcp.server.fastmcp import Image
-from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 from .. import odoo_versions, tool_name
 from ..common import Database
 from ..runtime import call, call_public, config
-from ...website_browser import WebsiteBrowser
+from ...website_api import (
+    WebsiteApi,
+    apply_local_customize_options,
+    customize_option_definitions,
+    edit_snippet_elements,
+    find_snippet,
+    insert_snippet_element,
+    page_wrap,
+    parse_view_arch,
+    serialize_view,
+    snippet_descriptions,
+)
 
 
 _cfg = config
@@ -33,12 +40,6 @@ _call = call
 _call_public = call_public
 _EDITOR_LOCKS: dict[tuple[int, str], threading.Lock] = {}
 _EDITOR_LOCKS_GUARD = threading.Lock()
-_BrowserResult = TypeVar("_BrowserResult")
-_SCREENSHOT_VIEWPORTS = {
-    "desktop": (1440, 1000),
-    "tablet": (1024, 900),
-    "mobile": (390, 844),
-}
 _MAX_WEBSITE_IMAGE_BYTES = 8 * 1024 * 1024
 _WEBSITE_IMAGE_TIMEOUT = 30
 
@@ -58,6 +59,21 @@ SnippetOccurrence = Annotated[
     int,
     Field(description="Zero-based occurrence of the snippet key on the page."),
 ]
+
+
+def _mega_menu_root(content: str) -> Any:
+    root = parse_view_arch(f"<root>{content or ''}</root>")
+    root.set("class", "o_mega_menu")
+    return root
+
+
+def _mega_menu_id(snippet: str) -> int:
+    if not snippet.startswith("o_mega_menu_"):
+        raise ValueError(f"invalid mega-menu snippet key {snippet!r}")
+    raw = snippet.removeprefix("o_mega_menu_")
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"invalid mega-menu snippet key {snippet!r}")
+    return int(raw)
 
 
 def _m2o_id(value: object) -> int | None:
@@ -274,21 +290,35 @@ def _editor_target(
     return resolved_website_id, website.get("homepage_url") or "/", None
 
 
-def _browser(database: str | None) -> WebsiteBrowser:
-    return WebsiteBrowser(_cfg().instance, database)
+def _website_api(database: str | None) -> WebsiteApi:
+    return WebsiteApi(_cfg().instance, database, _call)
 
 
-def _run_browser(
+def _page_view_arch(page: dict, database: str | None) -> tuple[int, Any]:
+    view_id = _m2o_id(page.get("view_id"))
+    if view_id is None:
+        raise ValueError(f"website page {page.get('id')} has no associated view")
+    view = _read_one("ir.ui.view", view_id, ["arch"], database)
+    return view_id, parse_view_arch(view["arch"])
+
+
+def _save_page_view(
+    view_id: int,
+    root: Any,
+    website_id: int,
     database: str | None,
-    operation: Callable[[WebsiteBrowser], _BrowserResult],
-) -> _BrowserResult:
-    """Run Playwright's synchronous API outside FastMCP's asyncio loop."""
-    def run() -> _BrowserResult:
-        with _browser(database) as browser:
-            return operation(browser)
-
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mcp-odoo-browser") as executor:
-        return executor.submit(run).result()
+) -> None:
+    _call_ui_void(
+        "ir.ui.view",
+        "save",
+        [view_id],
+        {
+            "value": serialize_view(page_wrap(root)),
+            "xpath": "//*[@id='wrap']",
+            "context": {"website_id": website_id, "delay_translations": False},
+        },
+        database,
+    )
 
 
 @contextmanager
@@ -315,97 +345,6 @@ def _call_ui_void(*args: Any, **kwargs: Any) -> None:
             raise
 
 
-@tool_name("screenshot_page")
-@odoo_versions("18.0")
-def screenshot_page(
-    page_id: PageId = None,
-    page_url: PageUrl = None,
-    website_id: WebsiteId = None,
-    viewport: Annotated[
-        Literal["desktop", "tablet", "mobile"],
-        Field(description="Responsive viewport preset."),
-    ] = "desktop",
-    width: Annotated[
-        int | None,
-        Field(description="Custom viewport width. Must be provided together with height."),
-    ] = None,
-    height: Annotated[
-        int | None,
-        Field(description="Custom viewport height. Must be provided together with width."),
-    ] = None,
-    full_page: Annotated[bool, Field(description="Capture the entire scrollable page.")] = False,
-    snippet: Annotated[
-        str | None,
-        Field(description="Optional snippet technical key to capture instead of the whole page."),
-    ] = None,
-    occurrence: SnippetOccurrence = 0,
-    mega_menu_id: Annotated[
-        int | None,
-        Field(description="Open this Odoo mega menu before capturing the viewport."),
-    ] = None,
-    settle_ms: Annotated[
-        int,
-        Field(description="Additional render wait after images and fonts are ready, in milliseconds."),
-    ] = 750,
-    database: Database = None,
-) -> CallToolResult:
-    """Capture an authenticated Odoo page or semantic snippet as inline PNG content for visual verification."""
-    if (width is None) != (height is None):
-        raise ValueError("width and height must be provided together")
-    if width is None:
-        width, height = _SCREENSHOT_VIEWPORTS[viewport]
-    if width < 320 or width > 2560:
-        raise ValueError("width must be between 320 and 2560 pixels")
-    if height < 240 or height > 2160:
-        raise ValueError("height must be between 240 and 2160 pixels")
-    if settle_ms < 0 or settle_ms > 15_000:
-        raise ValueError("settle_ms must be between 0 and 15000")
-    if occurrence < 0:
-        raise ValueError("occurrence must not be negative")
-    if snippet is not None and full_page:
-        raise ValueError("full_page cannot be used together with snippet")
-    if mega_menu_id is not None and snippet is not None:
-        raise ValueError("mega_menu_id cannot be used together with snippet")
-    if mega_menu_id is not None and full_page:
-        raise ValueError("full_page cannot be used together with mega_menu_id")
-
-    website, url, page = _editor_target(page_id, page_url, website_id, database)
-    if page is None:
-        raise ValueError("page_id or page_url is required")
-    mega_menu = _screenshot_mega_menu(website, mega_menu_id, database) if mega_menu_id is not None else None
-
-    def capture(browser: WebsiteBrowser) -> tuple[bytes, dict[str, Any]]:
-        args = (website, url, width, height, full_page, snippet, occurrence, settle_ms)
-        if mega_menu is None:
-            return browser.capture_page_screenshot(*args)
-        return browser.capture_page_screenshot(*args, mega_menu["name"])
-
-    with _editor_lock(website, url, database):
-        image_data, capture_result = _run_browser(database, capture)
-
-    if mega_menu is not None:
-        capture_result["mega_menu"] = {
-            **capture_result.get("mega_menu", {}),
-            "id": mega_menu["id"],
-            "name": mega_menu["name"],
-        }
-    metadata = {
-        "website_id": website,
-        "page_id": page["id"],
-        "page_url": url,
-        "page_name": page.get("name"),
-        "published": bool(page.get("website_published")),
-        **capture_result,
-    }
-    return CallToolResult(
-        content=[
-            TextContent(type="text", text=json.dumps(metadata, indent=2)),
-            Image(data=image_data, format="png").to_image_content(),
-        ],
-        structuredContent=metadata,
-    )
-
-
 @tool_name("list_snippets")
 @odoo_versions("18.0")
 def list_snippets(
@@ -420,13 +359,7 @@ def list_snippets(
     if limit < 1 or limit > 1000:
         raise ValueError("limit must be between 1 and 1000")
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-
-    def list_in_editor(browser: WebsiteBrowser) -> list[dict]:
-        browser.open_editor(website, url)
-        return browser.list_snippets(search=search, limit=limit)
-
-    with _editor_lock(website, url, database):
-        snippets = _run_browser(database, list_in_editor)
+    snippets = _website_api(database).list_snippets(website, search=search, limit=limit)
     return {
         "website_id": website,
         "page_url": url,
@@ -443,18 +376,17 @@ def list_page_snippets(
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
-    """List page blocks, the editable header, and mega menus with semantic field IDs. Do not edit raw HTML."""
+    """List regular page blocks from Odoo's view architecture with semantic field IDs."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
-
-    def inspect_page(browser: WebsiteBrowser) -> list[dict]:
-        browser.open_editor(website, url)
-        return browser.page_snippets()
-
-    with _editor_lock(website, url, database):
-        snippets = _run_browser(database, inspect_page)
-    return {"website_id": website, "page_id": page["id"], "page_url": url, "snippets": snippets}
+    _, root = _page_view_arch(page, database)
+    return {
+        "website_id": website,
+        "page_id": page["id"],
+        "page_url": url,
+        "snippets": snippet_descriptions(root),
+    }
 
 
 def _validate_placement(
@@ -500,26 +432,12 @@ def insert_snippet(
         dict[str, Any] | None,
         Field(description="Option IDs and UI values from list_customize_options."),
     ] = None,
-    content: Annotated[
-        dict[str, str] | None,
-        Field(description="Text field IDs and literal replacement text from list_page_snippets."),
-    ] = None,
-    content_markdown: Annotated[
+    texts: Annotated[
         dict[str, str] | None,
         Field(
             description=(
-                "Text field IDs and restricted inline Markdown. Supports **bold**, *italic*, "
-                "~~strikethrough~~, and [label](URL), applied through Odoo's toolbar."
-            ),
-        ),
-    ] = None,
-    formatting: Annotated[
-        dict[str, dict[str, Any]] | None,
-        Field(
-            description=(
-                "Semantic inline formatting by text field ID. Supports bold, italic, underline, "
-                "strikethrough, color, background_color, alignment, text_style, font_size, list_style, "
-                "link, remove_format, animate, highlight, icon, and ranges."
+                "Text field IDs from list_page_snippets. Values accept restricted inline Markdown: "
+                "**bold**, *italic*, ~~strikethrough~~, and [label](URL)."
             ),
         ),
     ] = None,
@@ -529,19 +447,19 @@ def insert_snippet(
     ] = None,
     images: Annotated[
         dict[str, str] | None,
-        Field(description="Image field IDs and image URLs, changed through Odoo's media dialog."),
+        Field(description="Image field IDs and HTTP(S) or relative Odoo image URLs."),
     ] = None,
     duplicate_items: Annotated[
         list[str] | None,
-        Field(description="Repeatable item IDs to duplicate through Odoo's Duplicate Container control."),
+        Field(description="Repeatable item IDs to duplicate in the saved snippet structure."),
     ] = None,
     remove_items: Annotated[
         list[str] | None,
-        Field(description="Repeatable item IDs to remove through Odoo's Remove control."),
+        Field(description="Repeatable item IDs to remove from the saved snippet structure."),
     ] = None,
     database: Database = None,
 ) -> dict:
-    """Drag/drop an Odoo 18 snippet through legal data-drop-in/data-drop-near zones, optionally edit its content/options, and Save."""
+    """Insert an Odoo-rendered snippet at a semantic location and save it through protected APIs."""
     _validate_placement(placement, target_snippet, position)
     if target_occurrence < 0:
         raise ValueError("target_occurrence must not be negative")
@@ -550,30 +468,32 @@ def insert_snippet(
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
-    overlap = set(content or {}) & set(content_markdown or {})
-    if overlap:
-        raise ValueError(f"fields cannot be both content and content_markdown: {sorted(overlap)}")
-
-    def insert_in_editor(browser: WebsiteBrowser) -> dict:
-        browser.open_editor(website, url)
-        return browser.insert_snippet(
-            snippet,
+    with _editor_lock(website, url, database):
+        api = _website_api(database)
+        view_id, root = _page_view_arch(page, database)
+        catalog = api.render_snippet_catalog(website)
+        source = api.snippet_source_from_catalog(catalog, snippet)
+        inserted, occurrence = insert_snippet_element(
+            root,
+            source,
+            placement,
             target_snippet,
             target_occurrence,
-            placement,
             position,
-            options,
-            content,
-            content_markdown,
-            formatting,
+            catalog,
+        )
+        result = edit_snippet_elements(
+            inserted,
+            texts,
             links,
             images,
             duplicate_items,
             remove_items,
         )
-
-    with _editor_lock(website, url, database):
-        result = _run_browser(database, insert_in_editor)
+        if options:
+            result["options"] = apply_local_customize_options(catalog, inserted, options)
+        _save_page_view(view_id, root, website, database)
+        result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
     return {"website_id": website, "page_id": page["id"], "page_url": url, **result}
 
 
@@ -594,47 +514,82 @@ def edit_snippet(
     page_url: PageUrl = None,
     website_id: WebsiteId = None,
     options: Annotated[dict[str, Any] | None, Field(description="UI option IDs and values from list_customize_options.")] = None,
-    content: Annotated[dict[str, str] | None, Field(description="Semantic text field IDs and literal replacement text.")] = None,
-    content_markdown: Annotated[
+    texts: Annotated[
         dict[str, str] | None,
-        Field(description="Text field IDs with **bold**, *italic*, ~~strikethrough~~, and [link](URL) markup."),
-    ] = None,
-    formatting: Annotated[
-        dict[str, dict[str, Any]] | None,
-        Field(description="Semantic toolbar formatting by text field ID, with optional partial ranges."),
+        Field(
+            description=(
+                "Text field IDs from list_page_snippets. Values accept restricted inline Markdown: "
+                "**bold**, *italic*, ~~strikethrough~~, and [link](URL)."
+            )
+        ),
     ] = None,
     links: Annotated[dict[str, str] | None, Field(description="Semantic link field IDs and replacement URLs.")] = None,
     images: Annotated[dict[str, str] | None, Field(description="Semantic image field IDs and image URLs.")] = None,
-    duplicate_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to duplicate with Odoo UI controls.")] = None,
-    remove_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to remove with Odoo UI controls.")] = None,
+    duplicate_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to duplicate in the saved snippet structure.")] = None,
+    remove_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to remove from the saved snippet structure.")] = None,
     database: Database = None,
 ) -> dict:
-    """Edit a page block, header, or mega menu through Odoo typing, media/link, and option controls."""
+    """Edit a page, header, or mega-menu region through Odoo's protected APIs."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-    if page is None:
+    if page is None and snippet != "o_header" and not snippet.startswith("o_mega_menu_"):
         raise ValueError("page_id or page_url is required")
-    overlap = set(content or {}) & set(content_markdown or {})
-    if overlap:
-        raise ValueError(f"fields cannot be both content and content_markdown: {sorted(overlap)}")
-
-    def edit_in_editor(browser: WebsiteBrowser) -> dict:
-        browser.open_editor(website, url)
-        return browser.edit_snippet(
-            snippet,
-            occurrence,
-            options,
-            content,
-            content_markdown,
-            formatting,
-            links,
-            images,
-            duplicate_items,
-            remove_items,
-        )
-
     with _editor_lock(website, url, database):
-        result = _run_browser(database, edit_in_editor)
-    return {"website_id": website, "page_id": page["id"], "page_url": url, **result}
+        api = _website_api(database)
+        catalog = api.render_snippet_catalog(website)
+        if snippet == "o_header":
+            if any((texts, links, images, duplicate_items, remove_items)):
+                raise ValueError("header content editing is available through its website view fields only")
+            result = {
+                "options": _apply_global_customize_options(api, catalog, options or {}, website, database),
+                "texts": [],
+                "saved": True,
+            }
+        elif snippet.startswith("o_mega_menu_"):
+            menu_id = _mega_menu_id(snippet)
+            record = _read_one("website.menu", menu_id, ["mega_menu_content"], database)
+            try:
+                selected = _mega_menu_root(record.get("mega_menu_content") or "")
+            except Exception as exc:
+                raise ValueError(f"mega menu {menu_id} has invalid editable HTML") from exc
+            result = edit_snippet_elements(
+                selected,
+                texts,
+                links,
+                images,
+                duplicate_items,
+                remove_items,
+            )
+            if options:
+                result["options"] = apply_local_customize_options(catalog, selected, options)
+            _call(
+                "website.menu",
+                "write",
+                [[menu_id], {"mega_menu_content": "".join(serialize_view(child) for child in selected)}],
+                {},
+                database,
+            )
+            result["saved"] = True
+        else:
+            view_id, root = _page_view_arch(page, database)
+            selected = find_snippet(root, snippet, occurrence)
+            result = edit_snippet_elements(
+                selected,
+                texts,
+                links,
+                images,
+                duplicate_items,
+                remove_items,
+            )
+            if options:
+                result["options"] = apply_local_customize_options(catalog, selected, options)
+            _save_page_view(view_id, root, website, database)
+            result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
+    return {
+        "website_id": website,
+        "page_id": page and page["id"],
+        "page_url": url,
+        **result,
+    }
 
 
 @tool_name("remove_snippet")
@@ -647,17 +602,21 @@ def remove_snippet(
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
-    """Remove a snippet using the selected block's Odoo 18 Remove Block control and save the page."""
+    """Remove a regular page block through Odoo's editor save API and save the page."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
 
-    def remove_in_editor(browser: WebsiteBrowser) -> None:
-        browser.open_editor(website, url)
-        browser.remove_snippet(snippet, occurrence)
-
+    if snippet == "o_header" or snippet.startswith("o_mega_menu_"):
+        raise ValueError("header and mega-menu regions are structural; use website/menu tools")
     with _editor_lock(website, url, database):
-        _run_browser(database, remove_in_editor)
+        view_id, root = _page_view_arch(page, database)
+        selected = find_snippet(root, snippet, occurrence)
+        parent = selected.getparent()
+        if parent is None:
+            raise ValueError("the selected snippet has no parent")
+        parent.remove(selected)
+        _save_page_view(view_id, root, website, database)
     return {
         "website_id": website,
         "page_id": page["id"],
@@ -666,6 +625,174 @@ def remove_snippet(
         "occurrence": occurrence,
         "removed": True,
     }
+
+
+def _find_customize_definition(definitions: list[dict], option_id: str) -> dict:
+    definition = next((item for item in definitions if item["id"] == option_id), None)
+    if definition is None:
+        matches = [
+            item
+            for item in definitions
+            if str(item["label"]).strip().casefold() == option_id.strip().casefold()
+        ]
+        definition = matches[0] if len(matches) == 1 else None
+    if definition is None:
+        raise ValueError(f"unknown customize option {option_id!r}")
+    return definition
+
+
+def _global_customize_definitions(catalog: Any) -> list[dict]:
+    definitions = customize_option_definitions(catalog)
+    result = []
+    for definition in definitions:
+        all_attrs = [definition["attributes"]]
+        all_attrs.extend(choice["attributes"] for choice in definition["choices"])
+        if any(
+            key.startswith("data-customize-website-")
+            for attrs in all_attrs
+            for key in attrs
+        ):
+            result.append(definition)
+    return result
+
+
+def _apply_global_customize_options(
+    api: WebsiteApi,
+    catalog: Any,
+    options: dict[str, Any],
+    website_id: int,
+    database: str | None,
+) -> dict[str, Any]:
+    definitions = _global_customize_definitions(catalog)
+    applied: dict[str, Any] = {}
+    scss_values: dict[tuple[str, str], str] = {}
+    customize_data: list[tuple[bool, list[str], list[str], bool]] = []
+    for option_id, requested in options.items():
+        definition = _find_customize_definition(definitions, option_id)
+        attrs = dict(definition["attributes"])
+        selected_attrs = attrs
+        if definition["choices"]:
+            wanted = str(requested).casefold()
+            choice = next(
+                (
+                    item
+                    for item in definition["choices"]
+                    if wanted
+                    in {
+                        str(item["value"]).casefold(),
+                        str(item["label"]).casefold(),
+                    }
+                ),
+                None,
+            )
+            if choice is None:
+                raise ValueError(
+                    f"invalid value {requested!r} for option {option_id!r}; choose one of "
+                    f"{[item['label'] for item in definition['choices']]}"
+                )
+            selected_attrs = {**attrs, **choice["attributes"]}
+
+        if "data-customize-website-variables" in selected_attrs:
+            raw_variables = selected_attrs["data-customize-website-variables"]
+            for item in str(raw_variables).split(","):
+                key, separator, raw_value = item.partition(":")
+                if separator and key.strip():
+                    scss_values[(
+                        "/website/static/src/scss/options/user_values.scss",
+                        key.strip(),
+                    )] = _scss_literal(raw_value.strip())
+
+        variable = selected_attrs.get("data-variable")
+        if "data-customize-website-variable" in selected_attrs and variable:
+            raw_value = selected_attrs.get("data-customize-website-variable")
+            if raw_value == "":
+                raw_value = requested
+            scss_values[(
+                "/website/static/src/scss/options/user_values.scss",
+                str(variable),
+            )] = _scss_literal(raw_value)
+        if "data-customize-website-color" in selected_attrs and variable:
+            scss_values[(
+                "/website/static/src/scss/options/colors/user_color_palette.scss",
+                str(variable),
+            )] = _scss_literal(requested, color=True)
+
+        for data_type, is_view in (("views", True), ("assets", False)):
+            attr_name = f"data-customize-website-{data_type}"
+            if attr_name not in selected_attrs:
+                continue
+            possible = []
+            for choice in definition["choices"] or [{"attributes": attrs}]:
+                possible.extend(_split_data_keys(choice["attributes"].get(attr_name)))
+            enable = _split_data_keys(selected_attrs.get(attr_name))
+            disable = [key for key in dict.fromkeys(possible) if key not in enable]
+            customize_data.append(
+                (is_view, enable, disable, bool(selected_attrs.get("data-reset-view-arch")))
+            )
+        applied[definition["id"]] = requested
+
+    for is_view, enable, disable, reset in customize_data:
+        _apply_customize_data(
+            is_view,
+            enable,
+            disable,
+            reset,
+            website_id,
+            database,
+        )
+    grouped: dict[str, dict[str, str]] = {}
+    for (url, key), value in scss_values.items():
+        grouped.setdefault(url, {})[key] = value
+    for url, values in grouped.items():
+        _call_ui_void(
+            "web_editor.assets",
+            "make_scss_customization",
+            None,
+            {"url": url, "values": values, "context": {"website_id": website_id}},
+            database,
+        )
+    return applied
+
+
+def _split_data_keys(value: Any) -> list[str]:
+    return [key.strip() for key in str(value or "").split(",") if key.strip()]
+
+
+def _apply_customize_data(
+    is_view_data: bool,
+    enable: list[str],
+    disable: list[str],
+    reset_view_arch: bool,
+    website_id: int,
+    database: str | None,
+) -> None:
+    """Implement Odoo's theme_customize_data controller through model RPC calls."""
+    model = "ir.ui.view" if is_view_data else "ir.asset"
+    all_keys = sorted(set(enable) | set(disable))
+    if not all_keys:
+        return
+    records = _call(
+        model,
+        "search_read",
+        [[
+            ("key", "in", all_keys),
+            "|",
+            ("website_id", "=", website_id),
+            ("website_id", "=", False),
+        ]],
+        {"fields": ["id", "key", "active"], "context": {"active_test": False}},
+        database,
+    )
+    enable_ids = [int(item["id"]) for item in records if item.get("key") in enable]
+    disable_records = [item for item in records if item.get("key") in disable and item.get("active")]
+    disable_ids = [int(item["id"]) for item in disable_records]
+    if reset_view_arch and is_view_data:
+        for record_id in disable_ids:
+            _call(model, "reset_arch", [[record_id]], {"mode": "hard"}, database)
+    if enable_ids:
+        _call(model, "write", [enable_ids, {"active": True}], {}, database)
+    if disable_ids:
+        _call(model, "write", [disable_ids, {"active": False}], {}, database)
 
 
 @tool_name("list_customize_options")
@@ -687,15 +814,35 @@ def list_customize_options(
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
-    """Inspect the live Odoo 18 Customize panel and return semantic option IDs, current values, and UI choices."""
+    """List Odoo editor option definitions from the rendered protected snippet API."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-
-    def inspect_options(browser: WebsiteBrowser) -> list[dict]:
-        browser.open_editor(website, url)
-        return browser.list_customize_options(snippet, occurrence, search)
-
-    with _editor_lock(website, url, database):
-        options = _run_browser(database, inspect_options)
+    catalog = _website_api(database).render_snippet_catalog(website)
+    if snippet and snippet != "o_header":
+        if snippet.startswith("o_mega_menu_"):
+            menu_id = _mega_menu_id(snippet)
+            record = _read_one("website.menu", menu_id, ["mega_menu_content"], database)
+            selected = _mega_menu_root(record.get("mega_menu_content") or "")
+        else:
+            if page is None:
+                raise ValueError("page_id or page_url is required for snippet options")
+            _, root = _page_view_arch(page, database)
+            selected = find_snippet(root, snippet, occurrence)
+        options = customize_option_definitions(catalog, selected)
+    else:
+        options = _global_customize_definitions(catalog)
+        if snippet == "o_header":
+            options = [
+                option for option in options if "header" in str(option.get("selector", ""))
+            ]
+    if search:
+        needle = search.casefold()
+        options = [
+            option
+            for option in options
+            if needle in str(option.get("id", "")).casefold()
+            or needle in str(option.get("label", "")).casefold()
+            or needle in str(option.get("section", "")).casefold()
+        ]
     return {
         "website_id": website,
         "page_id": page and page["id"],
@@ -725,24 +872,34 @@ def apply_customize_options(
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
-    """Apply UI customization choices through Odoo's real input, select, toggle, and theme controls."""
+    """Apply Odoo editor customization metadata through protected model/web APIs."""
     if not options:
         raise ValueError("options must not be empty")
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-
-    def apply_in_editor(browser: WebsiteBrowser) -> dict[str, Any]:
-        browser.open_editor(website, url)
-        if snippet is not None:
-            browser._select_snippet(snippet, occurrence)
-        else:
-            browser.page.locator(".o_we_customize_theme_btn").click()
-            browser.page.wait_for_timeout(800)
-        applied_values = browser.apply_customize_options(options)
-        browser.save()
-        return applied_values
-
+    api = _website_api(database)
+    catalog = api.render_snippet_catalog(website)
     with _editor_lock(website, url, database):
-        applied = _run_browser(database, apply_in_editor)
+        if snippet is None or snippet == "o_header":
+            applied = _apply_global_customize_options(api, catalog, options, website, database)
+        elif snippet.startswith("o_mega_menu_"):
+            menu_id = _mega_menu_id(snippet)
+            record = _read_one("website.menu", menu_id, ["mega_menu_content"], database)
+            selected = _mega_menu_root(record.get("mega_menu_content") or "")
+            applied = apply_local_customize_options(catalog, selected, options)
+            _call(
+                "website.menu",
+                "write",
+                [[menu_id], {"mega_menu_content": "".join(serialize_view(child) for child in selected)}],
+                {},
+                database,
+            )
+        else:
+            if page is None:
+                raise ValueError("page_id or page_url is required for snippet options")
+            view_id, root = _page_view_arch(page, database)
+            selected = find_snippet(root, snippet, occurrence)
+            applied = apply_local_customize_options(catalog, selected, options)
+            _save_page_view(view_id, root, website, database)
     return {
         "website_id": website,
         "page_id": page and page["id"],
@@ -841,32 +998,6 @@ def _find_menu(node: dict, menu_id: int) -> dict | None:
         if found:
             return found
     return None
-
-
-def _screenshot_mega_menu(website_id: int, menu_id: int, database: str | None) -> dict:
-    tree = _menu_tree(website_id, database)
-    node = _find_menu(tree, menu_id)
-    if node is None:
-        raise ValueError(f"menu {menu_id} was not found on website {website_id}")
-    fields = node["fields"]
-    if not fields.get("is_mega_menu"):
-        raise ValueError(f"menu {menu_id} is not a mega menu")
-    matches: list[int] = []
-
-    def collect(current: dict) -> None:
-        current_fields = current["fields"]
-        if current_fields.get("is_mega_menu") and current_fields.get("name") == fields.get("name"):
-            matches.append(current_fields["id"])
-        for child in current["children"]:
-            collect(child)
-
-    collect(tree)
-    if len(matches) > 1:
-        raise ValueError(
-            f"mega menu {menu_id} cannot be targeted because multiple mega menus are named "
-            f"{fields.get('name')!r}; use distinct menu labels"
-        )
-    return {"id": fields["id"], "name": fields["name"]}
 
 
 def _remove_menu_node(node: dict, menu_id: int) -> dict | None:
@@ -1173,43 +1304,14 @@ def edit_page(
     website_id: WebsiteId = None,
     name: str | None = None,
     url: str | None = None,
-    header_visible: bool | None = None,
-    footer_visible: bool | None = None,
-    header_overlay: bool | None = None,
-    header_color: str | None = None,
-    header_text_color: str | None = None,
-    visibility: Literal["public", "connected", "password", "restricted_group"] | None = None,
-    visibility_password: str | None = None,
-    groups_id: list[int] | None = None,
-    date_publish: str | None = None,
     database: Database = None,
 ) -> dict:
-    """Edit semantic website page properties as the page settings UI does; page content remains snippet-only."""
+    """Edit a website page's name and URL; page content remains snippet-only."""
     page = _page_record(page_id, page_url, website_id, database)
     values: dict[str, Any] = {}
-    for key, value in {
-        "name": name,
-        "url": url,
-        "header_visible": header_visible,
-        "footer_visible": footer_visible,
-        "header_overlay": header_overlay,
-        "header_color": header_color,
-        "header_text_color": header_text_color,
-        "visibility": visibility,
-        "date_publish": date_publish,
-    }.items():
+    for key, value in {"name": name, "url": url}.items():
         if value is not None:
             values[key] = value
-    if values.get("visibility") == "public":
-        values["visibility"] = ""
-    if visibility_password is not None:
-        if visibility != "password":
-            raise ValueError("visibility_password requires visibility='password'")
-        values["visibility_password_display"] = visibility_password
-    if groups_id is not None:
-        if visibility != "restricted_group":
-            raise ValueError("groups_id requires visibility='restricted_group'")
-        values["groups_id"] = [(6, 0, groups_id)]
     if not values:
         raise ValueError("provide at least one page property to edit")
     _call("website.page", "write", [[page["id"]], values], {}, database)
@@ -1357,15 +1459,19 @@ def list_theme_options(
     page_url: PageUrl = None,
     database: Database = None,
 ) -> dict:
-    """List live Odoo 18 Theme controls plus available website themes for switch_theme."""
+    """List protected Odoo theme controls and available themes for switch_theme."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-
-    def inspect_theme_options(browser: WebsiteBrowser) -> list[dict]:
-        browser.open_editor(website, url)
-        return browser.list_customize_options(None, 0, search)
-
-    with _editor_lock(website, url, database):
-        options = _run_browser(database, inspect_theme_options)
+    catalog = _website_api(database).render_snippet_catalog(website)
+    options = _global_customize_definitions(catalog)
+    if search:
+        needle = search.casefold()
+        options = [
+            option
+            for option in options
+            if needle in str(option.get("id", "")).casefold()
+            or needle in str(option.get("label", "")).casefold()
+            or needle in str(option.get("section", "")).casefold()
+        ]
     themes = _available_themes(database)
     website_record = _read_one("website", website, ["theme_id"], database)
     current_theme_id = _m2o_id(website_record.get("theme_id"))
@@ -1495,7 +1601,6 @@ def switch_theme(
 
 
 WEBSITE_18_TOOLS = (
-    screenshot_page,
     list_snippets,
     list_page_snippets,
     insert_snippet,

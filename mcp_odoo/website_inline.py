@@ -1,8 +1,8 @@
 """Restricted inline Markdown parsing for Odoo website text edits.
 
 The editor intentionally does not accept rendered HTML. Markdown is converted to
-plain text plus character ranges, which the browser layer applies through Odoo's
-own toolbar controls.
+plain text plus character ranges, which the API layer translates into safe Odoo
+semantic markup.
 """
 
 from __future__ import annotations
