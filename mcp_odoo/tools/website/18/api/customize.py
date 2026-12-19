@@ -432,7 +432,7 @@ def _apply_filter_color(target: etree._Element, value: str) -> None:
         return
     if existing is None:
         existing = etree.Element("div", {"class": "o_we_bg_filter"})
-        _insert_after_classes(target, existing, ("o_bg_video_container", "s_parallax_bg"))
+        _insert_after_classes(target, existing, ("o_bg_video_container", "oe_img_bg"))
     _set_classes(existing, [t for t in _classes(existing) if t.startswith("bg-")], False)
     _set_style(existing, "background-color", "")
     _set_style(existing, "background-image", "")
@@ -493,7 +493,7 @@ def _apply_shape_option(target: etree._Element, raw_value: Any) -> None:
     slug = shape.replace("/", "_")
     target.set("data-oe-shape-data", f"{{'shape':'{shape}','showOnMobile': true}}")
     shape_el = etree.Element("div", {"class": f"o_we_shape o_{slug} o_shape_show_mobile"})
-    _insert_after_classes(target, shape_el, ("o_we_bg_filter", "o_bg_video_container", "s_parallax_bg"))
+    _insert_after_classes(target, shape_el, ("o_we_bg_filter", "o_bg_video_container", "oe_img_bg"))
 
 
 def _apply_column_count(target: etree._Element, raw_value: Any) -> None:
