@@ -1653,6 +1653,43 @@ def set_theme_options(
     return {"website_id": resolved, "applied": applied}
 
 
+@tool_name("set_custom_scss")
+@odoo_versions("18.0")
+def set_custom_scss(
+    scss: Annotated[
+        str,
+        Field(description="Complete SCSS source to replace user_custom_rules.scss."),
+    ],
+    website_id: Annotated[
+        int | None,
+        Field(description="Odoo website ID. Defaults to the first website."),
+    ] = None,
+    database: Database = None,
+) -> dict:
+    """Replace the Odoo 18 website's user_custom_rules.scss through the editor API."""
+    resolved = _resolve_website_id(website_id, database)
+    asset_url = "/website/static/src/scss/user_custom_rules.scss"
+    _call_ui_void(
+        "web_editor.assets",
+        "save_asset",
+        None,
+        {
+            "url": asset_url,
+            "bundle": "web.assets_frontend",
+            "content": scss,
+            "file_type": "scss",
+            "context": {"website_id": resolved},
+        },
+        database,
+        ("url", "bundle", "content", "file_type"),
+    )
+    return {
+        "website_id": resolved,
+        "asset": asset_url,
+        "replaced": True,
+    }
+
+
 @tool_name("switch_theme")
 @odoo_versions("18.0")
 def switch_theme(
@@ -1724,5 +1761,6 @@ WEBSITE_18_TOOLS = (
     optimize_seo,
     list_theme_options,
     set_theme_options,
+    set_custom_scss,
     switch_theme,
 )

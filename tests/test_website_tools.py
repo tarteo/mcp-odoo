@@ -33,6 +33,7 @@ list_snippets = website_18.list_snippets
 optimize_seo = website_18.optimize_seo
 publish_page = website_18.publish_page
 set_theme_options = website_18.set_theme_options
+set_custom_scss = website_18.set_custom_scss
 switch_theme = website_18.switch_theme
 
 
@@ -73,6 +74,7 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             "optimize_seo",
             "list_theme_options",
             "set_theme_options",
+            "set_custom_scss",
             "switch_theme",
         }
         selected = set(tools_for_version(BUILTIN_TOOLS, "18.0"))
@@ -767,6 +769,34 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 "/website/static/src/scss/options/user_values.scss",
                 "/website/static/src/scss/options/colors/user_color_palette.scss",
             ],
+        )
+
+    def test_set_custom_scss_replaces_fixed_asset_for_selected_website(self) -> None:
+        scss = "footer { border-top: 1px solid red; }"
+        with (
+            patch("mcp_odoo.tools.website._website_18._resolve_website_id", return_value=7),
+            patch("mcp_odoo.tools.website._website_18._call_ui_void") as ui_call,
+        ):
+            result = set_custom_scss(scss, website_id=7, database="main")
+
+        asset_url = "/website/static/src/scss/user_custom_rules.scss"
+        self.assertEqual(
+            result,
+            {"website_id": 7, "asset": asset_url, "replaced": True},
+        )
+        ui_call.assert_called_once_with(
+            "web_editor.assets",
+            "save_asset",
+            None,
+            {
+                "url": asset_url,
+                "bundle": "web.assets_frontend",
+                "content": scss,
+                "file_type": "scss",
+                "context": {"website_id": 7},
+            },
+            "main",
+            ("url", "bundle", "content", "file_type"),
         )
 
 

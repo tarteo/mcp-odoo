@@ -157,7 +157,7 @@ Enable only the website tools needed for the MCP client. Website snippet and cus
 - `list_menus`, `add_menu`, `edit_menu`, `move_menu`, and `remove_menu`
 - `edit_website`
 - `list_pages`, `create_page`, `edit_page` (name and URL), `publish_page`, `unpublish_page`, and `optimize_seo`
-- `list_theme_options`, `set_theme_options`, and `switch_theme`
+- `list_theme_options`, `set_theme_options`, `set_custom_scss`, and `switch_theme`
 
 Snippet catalogue discovery reads Odoo's combined `website.snippets` QWeb view and `website.snippet_options` view through `ir.ui.view.get_combined_arch`. `list_page_snippets` reads the page's QWeb architecture through Odoo RPC and reports semantic text/link/image/background-image and repeatable-item IDs for regular page blocks. Each text field's `value` is its raw inner HTML, without a separate formatting/range structure. Header and mega-menu customization can be targeted as `o_header` or `o_mega_menu_<id>`; mega-menu content is read and written through the protected `website.menu` model.
 
@@ -177,7 +177,7 @@ For a typical edit:
 6. `list_page_snippets` to discover regular page blocks, including text (with inner HTML in `value`), link, image, and repeatable-item IDs.
 7. `list_customize_options` with `o_header` or an `o_mega_menu_<id>` from `list_menus` to inspect protected structural customization metadata. `apply_customize_options` or `edit_snippet` can switch header views and theme variables or edit mega-menu fields.
 
-Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon. In global customization options, a single-choice website view/asset toggle may be set to `false` to disable that customization.
+Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while `set_custom_scss` replaces the complete contents of `/website/static/src/scss/user_custom_rules.scss` through `web_editor.assets.save_asset`, scoped to the selected website. Its optional `website_id` defaults to the first website. Treat the SCSS as trusted input: it can change the appearance of the website, and the tool does not sanitize or validate SCSS. Theme switching uses `button_choose_theme` and may install an addon. In global customization options, a single-choice website view/asset toggle may be set to `false` to disable that customization.
 
 Website tools use the configured API key and require an internal Odoo user with website editor/designer rights. Snippet metadata and options are read from Odoo's combined QWeb view architectures through protected model APIs.
 
