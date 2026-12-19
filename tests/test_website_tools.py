@@ -14,6 +14,7 @@ website_18 = import_module("mcp_odoo.tools.website.18")
 add_menu = website_18.add_menu
 create_page = website_18.create_page
 edit_page = website_18.edit_page
+edit_website = website_18.edit_website
 insert_snippet = website_18.insert_snippet
 list_pages = website_18.list_pages
 optimize_seo = website_18.optimize_seo
@@ -34,6 +35,7 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             "remove_snippet",
             "list_customize_options",
             "apply_customize_options",
+            "edit_website",
             "list_menus",
             "add_menu",
             "remove_menu",
@@ -74,6 +76,93 @@ class WebsiteToolRegistryTests(unittest.TestCase):
 
 
 class WebsitePageAndMenuToolTests(unittest.TestCase):
+    def test_edit_website_writes_only_requested_settings_and_hides_binary_data(self) -> None:
+        png = b"\x89PNG\r\n\x1a\nimage-data"
+        encoded = base64.b64encode(png).decode("ascii")
+        with (
+            patch("mcp_odoo.tools.website._website_18._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18._call") as raw_call,
+            patch(
+                "mcp_odoo.tools.website._website_18._read_one",
+                return_value={
+                    "id": 1,
+                    "name": "Example",
+                    "domain": "https://example.com",
+                    "logo": encoded,
+                    "favicon": "",
+                },
+            ),
+        ):
+            result = edit_website(
+                website_id=1,
+                name="Example",
+                domain="example.com/",
+                logo=encoded,
+                favicon="",
+            )
+
+        raw_call.assert_called_once_with(
+            "website",
+            "write",
+            [[1], {
+                "name": "Example",
+                "domain": "example.com/",
+                "logo": encoded,
+                "favicon": "",
+            }],
+            {},
+            None,
+        )
+        self.assertEqual(result["website"]["has_logo"], True)
+        self.assertEqual(result["website"]["has_favicon"], False)
+        self.assertNotIn(encoded, repr(result))
+
+    def test_edit_website_accepts_image_data_urls_and_downloads_urls(self) -> None:
+        png = b"\x89PNG\r\n\x1a\nimage-data"
+        encoded = base64.b64encode(png).decode("ascii")
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = "https://cdn.example.com/favicon.png"
+        response.headers = {
+            "Content-Length": str(len(png)),
+            "Content-Type": "image/png",
+        }
+        response.read.return_value = png
+        with (
+            patch("mcp_odoo.tools.website._website_18._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18.urlopen", return_value=response),
+            patch("mcp_odoo.tools.website._website_18._call") as raw_call,
+            patch(
+                "mcp_odoo.tools.website._website_18._read_one",
+                return_value={"id": 1, "name": "Site", "domain": "", "logo": encoded, "favicon": encoded},
+            ),
+        ):
+            edit_website(
+                website_id=1,
+                logo=f"data:image/png;base64,{encoded}",
+                favicon="https://cdn.example.com/favicon.png",
+            )
+
+        self.assertEqual(raw_call.call_args.args[2][1]["logo"], encoded)
+        self.assertEqual(raw_call.call_args.args[2][1]["favicon"], encoded)
+
+    def test_edit_website_rejects_invalid_or_oversized_images(self) -> None:
+        with patch("mcp_odoo.tools.website._website_18._resolve_website_id", return_value=1):
+            with self.assertRaisesRegex(ValueError, "recognized image"):
+                edit_website(website_id=1, logo=base64.b64encode(b"not an image").decode())
+            with patch(
+                "mcp_odoo.tools.website._website_18._download_website_image",
+                return_value=b"x" * (website_18._MAX_WEBSITE_IMAGE_BYTES + 1),
+            ):
+                with self.assertRaisesRegex(ValueError, "exceeds"):
+                    edit_website(website_id=1, logo="https://cdn.example.com/logo.png")
+            with self.assertRaisesRegex(ValueError, "at least one"):
+                edit_website(website_id=1)
+            with self.assertRaisesRegex(ValueError, "HTTP or HTTPS"):
+                edit_website(website_id=1, logo="file:///tmp/logo.png")
+            with self.assertRaisesRegex(ValueError, "name"):
+                edit_website(website_id=1, name="  ")
+
     def test_add_menu_uses_website_menu_save_contract(self) -> None:
         tree = {
             "fields": {"id": 7, "name": "Root", "url": "", "parent_id": False},
