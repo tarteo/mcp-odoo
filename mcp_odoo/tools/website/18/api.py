@@ -41,10 +41,15 @@ _TEXT_TAGS = {
     "button",
     "a",
 }
-_HIDDEN_CLASSES = {"d-none", "o_snippet_invisible", "o_snippet_mobile_invisible"}
+_RESPONSIVE_SHOW_RE = re.compile(
+    r"^d-(?:sm|md|lg|xl|xxl)-(?:block|flex|inline|inline-block|inline-flex|grid|table|table-row|table-cell)$"
+)
+_RESPONSIVE_HIDE_RE = re.compile(r"^d-(?:sm|md|lg|xl|xxl)-none$")
 _OPTION_TAGS = {
     "we-input",
     "we-select",
+    "we-select-pager",
+    "we-imagepicker",
     "we-colorpicker",
     "we-fontfamilypicker",
     "we-button-group",
@@ -55,6 +60,30 @@ _OPTION_TAGS = {
     "we-datepicker",
     "we-gpspicker",
     "we-button",
+}
+_ICON_IMAGE_PRESERVED_CLASSES = frozenset(
+    {
+        "me-1",
+        "me-2",
+        "me-3",
+        "ms-1",
+        "ms-2",
+        "ms-3",
+        "mx-auto",
+        "d-block",
+        "rounded",
+        "rounded-circle",
+        "shadow",
+        "shadow-sm",
+    }
+)
+_COLUMN_COUNT_CLASSES = {
+    1: "col-lg-12",
+    2: "col-lg-6",
+    3: "col-lg-4",
+    4: "col-lg-3",
+    5: "col-lg-2",
+    6: "col-lg-2",
 }
 
 
