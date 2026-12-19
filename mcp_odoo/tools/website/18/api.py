@@ -15,10 +15,10 @@ from urllib.parse import urlsplit
 from lxml import etree, html
 from lxml.cssselect import CSSSelector
 
-from .website_html import parse_inline_html, serialize_inner_html
+from ....website_html import parse_inline_html, serialize_inner_html
 
 if TYPE_CHECKING:
-    from .config import InstanceConfig
+    from ....config import InstanceConfig
 
 
 class WebsiteApiError(RuntimeError):

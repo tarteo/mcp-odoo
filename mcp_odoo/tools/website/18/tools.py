@@ -18,10 +18,10 @@ from urllib.request import Request, urlopen
 
 from pydantic import Field
 
-from .. import odoo_versions, tool_name
-from ..common import Database
-from ..runtime import call, call_public, config
-from ...website_api import (
+from ... import odoo_versions, tool_name
+from ...common import Database
+from ...runtime import call, call_public, config
+from .api import (
     WebsiteApi,
     apply_local_customize_options,
     customize_option_definitions,

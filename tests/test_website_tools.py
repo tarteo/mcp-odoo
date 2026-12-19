@@ -6,20 +6,20 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from mcp_odoo.config import parse_config
-from mcp_odoo.website_api import (
-    WebsiteApiError,
-    apply_local_customize_options,
-    customize_option_definitions,
-    edit_snippet_elements,
-    parse_view_arch,
-    snippet_descriptions,
-)
 from mcp_odoo.website_html import serialize_inner_html
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
 
-website_18 = import_module("mcp_odoo.tools.website.18")
+website_api = import_module("mcp_odoo.tools.website.18.api")
+WebsiteApiError = website_api.WebsiteApiError
+apply_local_customize_options = website_api.apply_local_customize_options
+customize_option_definitions = website_api.customize_option_definitions
+edit_snippet_elements = website_api.edit_snippet_elements
+parse_view_arch = website_api.parse_view_arch
+snippet_descriptions = website_api.snippet_descriptions
+
+website_18 = import_module("mcp_odoo.tools.website.18.tools")
 add_menu = website_18.add_menu
 create_page = website_18.create_page
 edit_page = website_18.edit_page

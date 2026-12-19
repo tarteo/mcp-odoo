@@ -150,7 +150,7 @@ Decorator order does not matter. Without `@tool_name`, the Python function name 
 
 ## Website designer
 
-Enable only the website tools needed for the MCP client. Website snippet and customization tools are available only for a connection with `version: "18.0"`.
+Enable only the website tools needed for the MCP client. Website snippet and customization tools are available only for a connection with `version: "18.0"`. Their version-specific implementation and API helpers live in `mcp_odoo/tools/website/18/`.
 
 - `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
 - `list_customize_options` and `apply_customize_options` (plus safe inline HTML editing in `insert_snippet` and `edit_snippet`)
