@@ -1007,46 +1007,83 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
 
     def test_header_cta_and_footer_copyright_edits_use_ir_ui_view_save(self) -> None:
-        cta_root = parse_view_arch(
-            '<t><section class="s_text_block" data-snippet="s_text_block"><div class="container">'
-            '<a href="/contactus" class="oe_unremovable btn btn-primary btn_cta">Contact Us</a></div></section></t>'
+        rendered_page = (
+            '<html><body><div id="wrapwrap">'
+            '<header>'
+            '<nav class="navbar">'
+            '<div class="oe_structure oe_structure_solo" data-oe-model="ir.ui.view" data-oe-id="77" data-oe-xpath="/data/xpath/li/div[1]">'
+            '<section class="s_text_block"><div class="container"><a href="/contactus" class="oe_unremovable btn btn-primary btn_cta">Contact Us</a></div></section>'
+            '</div>'
+            '<div class="s_text_block" data-oe-model="ir.ui.view" data-oe-id="78" data-oe-xpath="/data/xpath/li/t[2]/div[1]">'
+            '<a href="tel:+1" class="nav-link o_nav-link_secondary">+1</a>'
+            '</div>'
+            '<div class="dropdown-menu js_usermenu"><a data-oe-model="ir.ui.view" data-oe-id="456" data-oe-xpath="/t/a">Logout</a></div>'
+            '</nav>'
+            '<nav class="o_header_mobile">'
+            '<div class="oe_structure oe_structure_solo" data-oe-model="ir.ui.view" data-oe-id="77" data-oe-xpath="/data/xpath/li/div[1]">'
+            '<section><a href="/contactus">Contact Us</a></section>'
+            '</div>'
+            '</nav>'
+            '</header>'
+            '<footer>'
+            '<div id="footer" data-oe-model="ir.ui.view" data-oe-id="99" data-oe-xpath="/data/xpath/div"><section><p>Body</p></section></div>'
+            '<div class="o_footer_copyright">'
+            '<span class="o_footer_copyright_name me-2" data-oe-model="ir.ui.view" data-oe-id="88" data-oe-xpath="/data/xpath/span">Copyright © Company name</span>'
+            '</div>'
+            '</footer>'
+            '</div></body></html>'
         )
-        txt_root = parse_view_arch(
-            '<t><li><t t-else=""><div class="s_text_block">'
-            '<a href="tel:+1" class="nav-link o_nav-link_secondary">+1</a></div></t></li></t>'
-        )
-        cp_root = parse_view_arch(
-            '<t><span class="o_footer_copyright_name me-2">Copyright © Company name</span></t>'
-        )
-        views = {
-            "website.header_call_to_action": {"id": 77, "active": True, "arch": website_api.serialize_view(cta_root)},
-            "website.header_text_element": {"id": 78, "active": True, "arch": website_api.serialize_view(txt_root)},
-            "website.footer_copyright_company_name": {"id": 88, "active": True, "arch": website_api.serialize_view(cp_root)},
+        view_archs = {
+            77: {
+                "id": 77,
+                "key": "website.header_call_to_action",
+                "name": "Header Call to Action",
+                "arch": '<data><xpath expr="." position="inside"><li><div class="oe_structure"><section><div class="container"><a href="/contactus" class="oe_unremovable btn btn-primary btn_cta">Contact Us</a></div></section></div></li></xpath></data>',
+            },
+            78: {
+                "id": 78,
+                "key": "website.header_text_element",
+                "name": "Header Text element",
+                "arch": '<data><xpath expr="." position="inside"><li><t t-if="a"><div>A</div></t><t t-else=""><div class="s_text_block"><a href="tel:+1" class="nav-link o_nav-link_secondary">+1</a></div></t></li></xpath></data>',
+            },
+            88: {
+                "id": 88,
+                "key": "website.footer_copyright_company_name",
+                "name": "Copyright",
+                "arch": '<data><xpath expr="//span" position="replace"><span class="o_footer_copyright_name me-2">Copyright © Company name</span></xpath></data>',
+            },
         }
         api = MagicMock()
         api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
             patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
             patch(
-                "mcp_odoo.tools.website._website_18.context._find_website_view_by_key",
-                side_effect=lambda key, wid, db: views[key],
+                "mcp_odoo.tools.website._website_18.context._call",
+                side_effect=lambda model, method, args, kwargs, db: [view_archs[i] for i in args[0]],
             ),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
         ):
+            header_slots = website_18.list_page_snippets(region="header")["snippets"]
+            self.assertEqual(
+                [s["key"] for s in header_slots],
+                ["website.header_call_to_action", "website.header_text_element"],
+            )
             website_18.edit_header(
+                slot="website.header_call_to_action",
                 texts={"text_0": "Join"},
                 links={"link_0": "/join"},
                 link_classes={"link_0": "btn btn-secondary"},
             )
             website_18.edit_header(
-                slot="o_header_text",
+                slot="website.header_text_element",
                 texts={"text_0": "Donate"},
                 links={"link_0": "/donate"},
                 link_classes={"link_0": "btn btn-custom bg-o-color-1 text-o-color-4"},
             )
             website_18.edit_footer(
-                slot="o_footer_copyright",
+                slot="website.footer_copyright_company_name",
                 texts={"text_0": "Copyright © Example"},
             )
             with self.assertRaises(ValueError):
@@ -1058,14 +1095,14 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
         self.assertEqual(save_section.call_count, 3)
         self.assertEqual(save_section.call_args_list[0].args[0], 77)
-        self.assertEqual(save_section.call_args_list[0].args[2], "//section")
+        self.assertEqual(save_section.call_args_list[0].args[2], "/data/xpath/li/div[1]")
         cta_el = save_section.call_args_list[0].args[1]
         self.assertIn("btn-secondary", cta_el.xpath(".//a")[0].get("class"))
         self.assertIn("oe_unremovable", cta_el.xpath(".//a")[0].get("class"))
         self.assertEqual(save_section.call_args_list[1].args[0], 78)
-        self.assertEqual(save_section.call_args_list[1].args[2], "//t[@t-else]/div")
+        self.assertEqual(save_section.call_args_list[1].args[2], "/data/xpath/li/t[2]/div[1]")
         self.assertEqual(save_section.call_args_list[2].args[0], 88)
-        self.assertIn("o_footer_copyright_name", save_section.call_args_list[2].args[2])
+        self.assertEqual(save_section.call_args_list[2].args[2], "/data/xpath/span")
 
     def test_edit_footer_block_and_edit_mega_menu_persist_changes(self) -> None:
         footer_root = parse_view_arch(
@@ -1183,64 +1220,76 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             chosen = website_18.context._page_record(None, "/", None, None)
         self.assertEqual(chosen["id"], 4)
 
-    def test_additional_structural_slots_and_header_text_variant_resolution(self) -> None:
-        social_root = parse_view_arch(
-            '<t><li><div class="o_header_social_links">'
-            '<div class="s_social_media" data-snippet="s_social_media">'
+    def test_dynamic_structural_slots_discover_custom_addon_views_and_skip_non_editable(self) -> None:
+        rendered_page = (
+            '<html><body><div id="wrapwrap">'
+            '<header>'
+            '<div class="custom_announcement" data-oe-model="ir.ui.view" data-oe-id="201" data-oe-xpath="/data/xpath/div">'
+            '<p>Announcement</p>'
+            '</div>'
+            '<div class="s_social_media" data-oe-model="ir.ui.view" data-oe-id="101" data-oe-xpath="/data/xpath/div">'
             '<a href="/website/social/facebook"><i class="fa fa-facebook"/></a>'
             '<a href="/website/social/twitter"><i class="fa fa-twitter"/></a>'
-            '</div></div></li></t>'
+            '</div>'
+            '<div class="o_not_editable" data-oe-model="ir.ui.view" data-oe-id="999" data-oe-xpath="/t/div"><p>Ignored</p></div>'
+            '</header>'
+            '<footer>'
+            '<div id="o_footer_scrolltop_wrapper" data-oe-model="ir.ui.view" data-oe-id="104" data-oe-xpath="/data/xpath/div">'
+            '<a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a>'
+            '</div>'
+            '</footer>'
+            '</div></body></html>'
         )
-        brand_root = parse_view_arch('<t><a href="/" class="navbar-brand">My Website</a></t>')
-        signin_root = parse_view_arch('<t><li><a t-attf-href="/web/login">Sign in</a></li></t>')
-        scrolltop_root = parse_view_arch(
-            '<t><div id="o_footer_scrolltop_wrapper"><a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a></div></t>'
-        )
-        variant_txt_root = parse_view_arch(
-            '<t><li>'
-            '<t t-if="_txt_elt_content == \'sentence\'"><div class="s_text_block"><small>Free Shipping</small></div></t>'
-            '<t t-else=""><div class="s_text_block"><a href="tel:+1">+1</a></div></t>'
-            '</li></t>'
-        )
-        views = {
-            "website.header_social_links": {"id": 101, "active": True, "arch": website_api.serialize_view(social_root)},
-            "website.option_header_brand_name": {"id": 102, "active": True, "arch": website_api.serialize_view(brand_root)},
-            "portal.user_sign_in": {"id": 103, "active": True, "arch": website_api.serialize_view(signin_root)},
-            "website.option_footer_scrolltop": {"id": 104, "active": True, "arch": website_api.serialize_view(scrolltop_root)},
-            "website.header_text_element": {"id": 105, "active": True, "arch": website_api.serialize_view(variant_txt_root)},
+        view_archs = {
+            201: {
+                "id": 201,
+                "key": "my_theme.header_announcement",
+                "name": "Header Announcement",
+                "arch": '<data><xpath expr="//header" position="inside"><div class="custom_announcement"><p>Announcement</p></div></xpath></data>',
+            },
+            101: {
+                "id": 101,
+                "key": "website.header_social_links",
+                "name": "Header Social Links",
+                "arch": '<data><xpath expr="." position="inside"><div class="s_social_media"><a href="/website/social/facebook"><i class="fa fa-facebook"/></a><a href="/website/social/twitter"><i class="fa fa-twitter"/></a></div></xpath></data>',
+            },
+            104: {
+                "id": 104,
+                "key": "website.option_footer_scrolltop",
+                "name": "Scroll to Top",
+                "arch": '<data><xpath expr="//div[@id=\'footer\']" position="after"><div id="o_footer_scrolltop_wrapper"><a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a></div></xpath></data>',
+            },
         }
         api = MagicMock()
         api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
             patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
             patch(
-                "mcp_odoo.tools.website._website_18.context._find_website_view_by_key",
-                side_effect=lambda key, wid, db: views[key],
-            ),
-            patch(
-                "mcp_odoo.tools.website._website_18.context._active_region_variant_param",
-                return_value="sentence",
+                "mcp_odoo.tools.website._website_18.context._call",
+                side_effect=lambda model, method, args, kwargs, db: [view_archs[i] for i in args[0]],
             ),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
         ):
-            website_18.edit_header(slot="o_header_social_links", remove_items=["link_1"])
-            website_18.edit_header(slot="o_header_brand_name", texts={"text_0": "UBports"})
-            website_18.edit_header(slot="o_header_sign_in", texts={"text_0": "Log in"})
-            website_18.edit_footer(slot="o_footer_scrolltop", link_classes={"link_0": "btn btn-secondary rounded-circle"})
-            _, _, variant_el, variant_xpath = website_18.context._load_structural_slot(
-                website_18.context.STRUCTURAL_VIEW_SLOTS["o_header_text"], 1, None
+            header_slots = website_18.list_page_snippets(region="header")["snippets"]
+            self.assertEqual(
+                [s["key"] for s in header_slots],
+                ["my_theme.header_announcement", "website.header_social_links"],
+            )
+            website_18.edit_header(slot="my_theme.header_announcement", texts={"text_0": "New release!"})
+            website_18.edit_header(slot="website.header_social_links", remove_items=["link_1"])
+            website_18.edit_footer(
+                slot="website.option_footer_scrolltop",
+                link_classes={"link_0": "btn btn-secondary rounded-circle"},
             )
 
-        self.assertEqual(save_section.call_count, 4)
-        self.assertEqual(save_section.call_args_list[0].args[0], 101)
-        self.assertEqual(len(save_section.call_args_list[0].args[1].xpath(".//a")), 1)
-        self.assertEqual(save_section.call_args_list[1].args[0], 102)
-        self.assertEqual(save_section.call_args_list[2].args[0], 103)
-        self.assertEqual(save_section.call_args_list[3].args[0], 104)
-        self.assertIn("btn-secondary", save_section.call_args_list[3].args[1].xpath(".//a")[0].get("class"))
-        self.assertIn("sentence", variant_xpath)
-        self.assertIn("Free Shipping", website_api.serialize_view(variant_el))
+        self.assertEqual(save_section.call_count, 3)
+        self.assertEqual(save_section.call_args_list[0].args[0], 201)
+        self.assertEqual(save_section.call_args_list[1].args[0], 101)
+        self.assertEqual(len(save_section.call_args_list[1].args[1].xpath(".//a")), 1)
+        self.assertEqual(save_section.call_args_list[2].args[0], 104)
+        self.assertIn("btn-secondary", save_section.call_args_list[2].args[1].xpath(".//a")[0].get("class"))
 
     def test_image_snippet_on_built_metadata_replaces_placeholder_with_img(self) -> None:
         config = parse_config(

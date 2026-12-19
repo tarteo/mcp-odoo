@@ -14,7 +14,6 @@ from mcp_odoo.website_html import _ALLOWED_LINK_CLASSES, _filter_classes, parse_
 from .dom import (
     WebsiteApiError,
     _ALL_TEXT_STYLE_CLASSES,
-    _COL_CLASS_RE,
     _TEXT_ALIGN_CLASSES,
     _TEXT_STYLE_CLASSES,
     _apply_background_image,
@@ -253,11 +252,7 @@ def edit_snippet_elements(
         background_images
         and not current_background_images
         and "background_image_0" in background_images
-        and (
-            str(snippet.tag).casefold() == "section"
-            or any(_COL_CLASS_RE.match(t) for t in _classes(snippet))
-            or "carousel-item" in _classes(snippet)
-        )
+        and str(snippet.tag).casefold() not in {"img", "a", "span", "i", "br", "hr"}
     ):
         current_background_images["background_image_0"] = snippet
     unknown_backgrounds = set(background_images or {}) - set(current_background_images)

@@ -14,10 +14,7 @@ from ..api import (
     WebsiteApi,
     apply_local_customize_options,
     customize_option_definitions,
-    find_repeatable_item,
-    find_snippet,
     parse_view_arch,
-    serialize_view,
 )
 from . import context
 from .context import PageId, PageUrl, SnippetOccurrence, WebsiteId
@@ -303,6 +300,47 @@ def _apply_global_customize_options(
     return applied
 
 
+def _apply_footer_global_options(
+    api: WebsiteApi,
+    catalog: Any,
+    options: dict[str, Any],
+    website: int,
+    database: str | None,
+) -> dict[str, Any]:
+    scrolltop_ids = {
+        opt["id"]
+        for opt in customize_option_definitions(catalog)
+        if opt.get("apply_to") == "#o_footer_scrolltop_wrapper"
+    }
+    scrolltop_opts = {k: v for k, v in options.items() if k in scrolltop_ids}
+    global_opts = {k: v for k, v in options.items() if k not in scrolltop_ids}
+    applied = (
+        _apply_global_customize_options(api, catalog, global_opts, website, database)
+        if global_opts
+        else {}
+    )
+    if scrolltop_opts:
+        st_view = context._find_website_view_by_key("website.option_footer_scrolltop", website, database)
+        st_root = parse_view_arch(st_view["arch"])
+        st_matches = st_root.xpath('.//div[@id="o_footer_scrolltop_wrapper"]')
+        if not st_matches:
+            raise ValueError("footer scrolltop view has no #o_footer_scrolltop_wrapper")
+        st_wrap = st_matches[0]
+        footer_shell = parse_view_arch("<root><div id='wrapwrap'><footer></footer></div></root>")
+        footer_shell.xpath(".//footer")[0].append(st_wrap)
+        applied.update(
+            apply_local_customize_options(catalog, footer_shell.xpath(".//footer")[0], scrolltop_opts, api=api)
+        )
+        context._save_view_section(
+            int(st_view["id"]),
+            st_wrap,
+            "//div[@id='o_footer_scrolltop_wrapper']",
+            website,
+            database,
+        )
+    return applied
+
+
 @tool_name("list_customize_options")
 @odoo_versions("18.0")
 def list_customize_options(
@@ -329,42 +367,20 @@ def list_customize_options(
     """List Odoo editor option definitions from the rendered protected snippet API."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
     catalog = context._website_api(database).render_snippet_catalog(website)
-    if snippet and snippet not in {"o_header", "o_footer"}:
-        if snippet.startswith("o_mega_menu_"):
-            menu_id = context._mega_menu_id(snippet)
-            record = context._read_one("website.menu", menu_id, ["mega_menu_content", "mega_menu_classes"], database)
-            selected = context._mega_menu_root(
-                record.get("mega_menu_content") or "",
-                record.get("mega_menu_classes") or "",
-            )
-        else:
-            if page is None:
-                raise ValueError("page_id or page_url is required for snippet options")
-            _, root = context._page_view_arch(page, database)
-            selected = find_snippet(root, snippet, occurrence)
-        target_el = find_repeatable_item(selected, item) if item else selected
-        options = customize_option_definitions(catalog, target_el)
-    elif snippet == "o_footer" and item is not None:
-        _, _, footer_el = context._active_footer_view(website, database)
-        blocks = context._footer_snippets(footer_el)
-        if occurrence < 0 or occurrence >= len(blocks):
-            raise ValueError(f"footer snippet occurrence {occurrence} was not found")
-        target_el = find_repeatable_item(blocks[occurrence], item)
-        options = customize_option_definitions(catalog, target_el)
-    else:
+    if snippet is None or snippet == "o_header" or (snippet == "o_footer" and item is None):
         options = _global_customize_definitions(catalog)
         if snippet == "o_header":
-            options = [
-                option for option in options if "header" in str(option.get("selector", ""))
-            ]
+            options = [opt for opt in options if "header" in str(opt.get("selector", ""))]
         elif snippet == "o_footer":
-            options = [
-                option for option in options if "footer" in str(option.get("selector", ""))
-            ]
-            # Also include footer scrolltop wrapper alignment derived from snippet_options
-            for opt in customize_option_definitions(catalog):
-                if opt.get("apply_to") == "#o_footer_scrolltop_wrapper":
-                    options.append(opt)
+            options = [opt for opt in options if "footer" in str(opt.get("selector", ""))]
+            options.extend(
+                opt
+                for opt in customize_option_definitions(catalog)
+                if opt.get("apply_to") == "#o_footer_scrolltop_wrapper"
+            )
+    else:
+        target_el, _ = context._open_editable_target(snippet, occurrence, item, page, website, database)
+        options = customize_option_definitions(catalog, target_el)
     if search:
         needle = search.casefold()
         options = [
@@ -423,73 +439,16 @@ def apply_customize_options(
     api = context._website_api(database)
     catalog = api.render_snippet_catalog(website)
     with context._editor_lock(website, url, database):
-        if snippet is None or snippet == "o_header" or (snippet == "o_footer" and item is None):
-            scrolltop_opts: dict[str, Any] = {}
-            global_opts: dict[str, Any] = {}
-            if snippet == "o_footer":
-                all_defs = customize_option_definitions(catalog)
-                st_ids = {
-                    opt["id"]
-                    for opt in all_defs
-                    if opt.get("apply_to") == "#o_footer_scrolltop_wrapper"
-                }
-                for k, v in options.items():
-                    if k in st_ids:
-                        scrolltop_opts[k] = v
-                    else:
-                        global_opts[k] = v
-            else:
-                global_opts = dict(options)
-            applied = _apply_global_customize_options(api, catalog, global_opts, website, database) if global_opts else {}
-            if scrolltop_opts:
-                st_view = context._find_website_view_by_key("website.option_footer_scrolltop", website, database)
-                st_root = parse_view_arch(st_view["arch"])
-                st_matches = st_root.xpath('.//div[@id="o_footer_scrolltop_wrapper"]')
-                if not st_matches:
-                    raise ValueError("footer scrolltop view has no #o_footer_scrolltop_wrapper")
-                st_wrap = st_matches[0]
-                footer_shell = parse_view_arch("<root><div id='wrapwrap'><footer></footer></div></root>")
-                footer_shell.xpath(".//footer")[0].append(st_wrap)
-                applied.update(apply_local_customize_options(catalog, footer_shell.xpath(".//footer")[0], scrolltop_opts, api=api))
-                context._save_view_section(int(st_view["id"]), st_wrap, "//div[@id='o_footer_scrolltop_wrapper']", website, database)
-        elif snippet == "o_footer":
-            footer_view_id, _, footer_el = context._active_footer_view(website, database)
-            blocks = context._footer_snippets(footer_el)
-            if occurrence < 0 or occurrence >= len(blocks):
-                raise ValueError(f"footer snippet occurrence {occurrence} was not found")
-            target_el = find_repeatable_item(blocks[occurrence], item)
-            applied = apply_local_customize_options(catalog, target_el, options, api=api)
-            context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
-        elif snippet.startswith("o_mega_menu_"):
-            menu_id = context._mega_menu_id(snippet)
-            record = context._read_one("website.menu", menu_id, ["mega_menu_content", "mega_menu_classes"], database)
-            selected = context._mega_menu_root(
-                record.get("mega_menu_content") or "",
-                record.get("mega_menu_classes") or "",
-            )
-            target_el = find_repeatable_item(selected, item) if item else selected
-            applied = apply_local_customize_options(catalog, target_el, options, api=api)
-            write_vals: dict[str, Any] = {
-                "mega_menu_content": "".join(serialize_view(child) for child in selected),
-            }
-            new_classes = context._mega_menu_classes_from_root(selected)
-            if new_classes != (record.get("mega_menu_classes") or ""):
-                write_vals["mega_menu_classes"] = new_classes
-            context._call(
-                "website.menu",
-                "write",
-                [[menu_id], write_vals],
-                {},
-                database,
-            )
+        if snippet is None or snippet == "o_header":
+            applied = _apply_global_customize_options(api, catalog, options, website, database)
+        elif snippet == "o_footer" and item is None:
+            applied = _apply_footer_global_options(api, catalog, options, website, database)
         else:
-            if page is None:
-                raise ValueError("page_id or page_url is required for snippet options")
-            view_id, root = context._page_view_arch(page, database)
-            selected = find_snippet(root, snippet, occurrence)
-            target_el = find_repeatable_item(selected, item) if item else selected
+            target_el, save_target = context._open_editable_target(
+                snippet, occurrence, item, page, website, database
+            )
             applied = apply_local_customize_options(catalog, target_el, options, api=api)
-            context._save_page_view(view_id, root, website, database)
+            save_target()
     return {
         "website_id": website,
         "page_id": page and page["id"],

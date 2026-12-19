@@ -162,60 +162,9 @@ def customize_option_definitions(
 
         # Odoo's sizing_x option represents column width/offset handles on .row > div
         if container_js == "sizing_x" and selected is not None and base_target is not None:
-            for opt_name, opt_label, choices_list in (
-                (
-                    "column_width",
-                    "Column Width (1-12)",
-                    [{"value": str(n), "label": str(n), "attributes": {"data-column-width": str(n)}} for n in range(1, 13)],
-                ),
-                (
-                    "column_offset",
-                    "Column Offset (0-11)",
-                    [{"value": str(n), "label": str(n), "attributes": {"data-column-offset": str(n)}} for n in range(0, 12)],
-                ),
-                (
-                    "mobile_column_width",
-                    "Mobile Column Width (auto or 1-12)",
-                    [
-                        {"value": "auto", "label": "auto", "attributes": {"data-mobile-column-width": "auto"}},
-                        *[
-                            {"value": str(n), "label": str(n), "attributes": {"data-mobile-column-width": str(n)}}
-                            for n in range(1, 13)
-                        ],
-                    ],
-                ),
-            ):
-                index = used.get(opt_name, 0)
-                used[opt_name] = index + 1
-                opt_id = f"{opt_name}_{index}" if index else opt_name
-                current = None
-                for token in _classes(base_target):
-                    if opt_name == "column_width" and _COL_LG_RE.match(token):
-                        current = token.removeprefix("col-lg-")
-                    elif opt_name == "column_offset" and _OFFSET_LG_RE.match(token):
-                        current = token.removeprefix("offset-lg-")
-                    elif opt_name == "mobile_column_width" and _COL_MOBILE_RE.match(token):
-                        current = token.removeprefix("col-")
-                default_val = "0" if opt_name == "column_offset" else ("auto" if opt_name == "mobile_column_width" else None)
-                for ch in choices_list:
-                    ch["active"] = ch["value"] == (current or default_val)
-                definitions.append(
-                    {
-                        "id": opt_id,
-                        "label": opt_label,
-                        "section": "sizing_x",
-                        "kind": "select",
-                        "value": current,
-                        "choices": choices_list,
-                        "attributes": {f"data-{opt_name.replace('_', '-')}": ""},
-                        "selector": selector,
-                        "exclude": exclude,
-                        "target": target_sel,
-                        "apply_to": None,
-                        "target_tag": base_target.tag,
-                        "target_class": base_target.get("class"),
-                    }
-                )
+            definitions.extend(
+                _sizing_option_definitions(base_target, selector, exclude, target_sel, used)
+            )
             continue
 
         controls = [
@@ -590,6 +539,172 @@ def _apply_column_count(target: etree._Element, raw_value: Any) -> None:
         _set_classes(col, [col_class, "o_colored_level"], True)
 
 
+_SIZING_SPECS: tuple[tuple[str, str, str, str, re.Pattern[str], int, int, bool], ...] = (
+    ("column_width", "Column Width (1-12)", "data-column-width", "col-lg-", _COL_LG_RE, 1, 12, False),
+    ("column_offset", "Column Offset (0-11)", "data-column-offset", "offset-lg-", _OFFSET_LG_RE, 0, 11, False),
+    ("mobile_column_width", "Mobile Column Width (auto or 1-12)", "data-mobile-column-width", "col-", _COL_MOBILE_RE, 1, 12, True),
+)
+_SIZING_SPEC_BY_ATTR = {spec[2]: spec for spec in _SIZING_SPECS}
+
+
+def _sizing_option_definitions(
+    base_target: etree._Element,
+    selector: str,
+    exclude: str | None,
+    target_sel: str | None,
+    used: dict[str, int],
+) -> list[dict[str, Any]]:
+    defs: list[dict[str, Any]] = []
+    target_classes = _classes(base_target)
+    for opt_name, opt_label, attr_name, prefix, pattern, min_val, max_val, allow_auto in _SIZING_SPECS:
+        choices_list = [
+            *([{"value": "auto", "label": "auto", "attributes": {attr_name: "auto"}}] if allow_auto else []),
+            *[
+                {"value": str(n), "label": str(n), "attributes": {attr_name: str(n)}}
+                for n in range(min_val, max_val + 1)
+            ],
+        ]
+        index = used.get(opt_name, 0)
+        used[opt_name] = index + 1
+        opt_id = f"{opt_name}_{index}" if index else opt_name
+        current = next((tok.removeprefix(prefix) for tok in target_classes if pattern.match(tok)), None)
+        default_val = "auto" if allow_auto else ("0" if min_val == 0 else None)
+        for ch in choices_list:
+            ch["active"] = ch["value"] == (current or default_val)
+        defs.append(
+            {
+                "id": opt_id,
+                "label": opt_label,
+                "section": "sizing_x",
+                "kind": "select",
+                "value": current,
+                "choices": choices_list,
+                "attributes": {attr_name: ""},
+                "selector": selector,
+                "exclude": exclude,
+                "target": target_sel,
+                "apply_to": None,
+                "target_tag": base_target.tag,
+                "target_class": base_target.get("class"),
+            }
+        )
+    return defs
+
+
+def _apply_sizing_spec(
+    targets: list[etree._Element],
+    spec: tuple[str, str, str, str, re.Pattern[str], int, int, bool],
+    requested: Any,
+) -> int | str:
+    opt_name, _, _, prefix, pattern, min_val, max_val, allow_auto = spec
+    if allow_auto and str(requested).strip().casefold() in {"", "auto", "none"}:
+        for target in targets:
+            _set_classes(target, [t for t in _classes(target) if pattern.match(t)], False)
+        return "auto"
+    try:
+        value = int(requested)
+    except (TypeError, ValueError) as exc:
+        raise WebsiteApiError(f"invalid {opt_name} {requested!r}") from exc
+    if not min_val <= value <= max_val:
+        suffix = "'auto' or " if allow_auto else ""
+        raise WebsiteApiError(f"{opt_name} must be {suffix}between {min_val} and {max_val}")
+    for target in targets:
+        _set_classes(target, [t for t in _classes(target) if pattern.match(t)], False)
+        if value > 0:
+            _set_classes(target, [f"{prefix}{value}"], True)
+    return value
+
+
+def _apply_bg_position(targets: list[etree._Element], requested: Any) -> Any:
+    pos = str(requested or "").strip()
+    if pos and not _CSS_POSITION_RE.match(pos):
+        raise WebsiteApiError(f"invalid background position {requested!r}")
+    for target in targets:
+        _set_style(target, "background-position", pos)
+    return requested
+
+
+def _apply_choices_option(
+    targets: list[etree._Element],
+    definition: dict[str, Any],
+    option_id: str,
+    requested: Any,
+    api: WebsiteApi | None,
+) -> Any:
+    attrs = definition["attributes"]
+    choices = definition["choices"]
+    if any("data-shape" in ch["attributes"] for ch in choices) and (
+        requested is False or str(requested).strip().casefold() in {"", "none"}
+    ):
+        for target in targets:
+            _apply_shape_option(target, "")
+        return requested
+    if len(choices) == 1 and isinstance(requested, bool):
+        only_attrs = {**attrs, **choices[0]["attributes"]}
+        toggle_tokens = str(
+            only_attrs.get("data-select-class") or only_attrs.get("data-toggle-class") or ""
+        ).split()
+        if toggle_tokens:
+            for target in targets:
+                _set_classes(target, toggle_tokens, requested)
+            return requested
+    wanted = str(requested).casefold()
+    choice = next(
+        (
+            item
+            for item in choices
+            if wanted in {str(item["value"]).casefold(), str(item["label"]).casefold()}
+        ),
+        None,
+    )
+    if choice is None:
+        raise WebsiteApiError(
+            f"invalid value {requested!r} for option {option_id!r}; choose one of "
+            f"{[item['label'] for item in choices]}"
+        )
+    for target in targets:
+        _apply_choice(target, choices, choice, attrs, api=api, requested=requested)
+    return requested
+
+
+def _apply_single_local_option(
+    targets: list[etree._Element],
+    definition: dict[str, Any],
+    option_id: str,
+    requested: Any,
+    api: WebsiteApi | None,
+) -> Any:
+    attrs = definition["attributes"]
+    for attr_name, spec in _SIZING_SPEC_BY_ATTR.items():
+        if attr_name in attrs:
+            return _apply_sizing_spec(targets, spec, requested)
+    if definition["kind"] == "color":
+        for target in targets:
+            _apply_color_option(target, attrs, requested)
+        return requested
+    if definition["kind"] == "image" or "data-background" in attrs:
+        for target in targets:
+            _apply_background_image(target, requested)
+        return requested
+    if "data-background-position-overlay" in attrs:
+        return _apply_bg_position(targets, requested)
+    if "data-toggle-bg-image" in attrs and (requested is False or str(requested).strip() == ""):
+        for target in targets:
+            _apply_background_image(target, "")
+        return requested
+    if definition["choices"]:
+        return _apply_choices_option(targets, definition, option_id, requested, api)
+    if definition["kind"] == "boolean":
+        desired = _as_bool(requested)
+        tokens = (attrs.get("data-toggle-class") or attrs.get("data-select-class") or "").split()
+        for target in targets:
+            _set_classes(target, tokens, desired)
+        return requested
+    for target in targets:
+        _apply_control_value(target, attrs, str(requested))
+    return requested
+
+
 def apply_local_customize_options(
     catalog: etree._Element,
     selected: etree._Element,
@@ -619,136 +734,10 @@ def apply_local_customize_options(
             definition.get("exclude"),
             definition.get("target"),
             definition.get("apply_to"),
+        ) or [selected]
+        applied[definition["id"]] = _apply_single_local_option(
+            targets, definition, option_id, requested, api
         )
-        if not targets:
-            targets = [selected]
-        attrs = definition["attributes"]
-
-        if "data-column-width" in attrs:
-            try:
-                width = int(requested)
-            except (TypeError, ValueError) as exc:
-                raise WebsiteApiError(f"invalid column_width {requested!r}") from exc
-            if not 1 <= width <= 12:
-                raise WebsiteApiError("column_width must be between 1 and 12")
-            for target in targets:
-                old = [t for t in _classes(target) if _COL_LG_RE.match(t)]
-                _set_classes(target, old, False)
-                _set_classes(target, [f"col-lg-{width}"], True)
-            applied[definition["id"]] = width
-            continue
-
-        if "data-column-offset" in attrs:
-            try:
-                offset = int(requested)
-            except (TypeError, ValueError) as exc:
-                raise WebsiteApiError(f"invalid column_offset {requested!r}") from exc
-            if not 0 <= offset <= 11:
-                raise WebsiteApiError("column_offset must be between 0 and 11")
-            for target in targets:
-                old = [t for t in _classes(target) if _OFFSET_LG_RE.match(t)]
-                _set_classes(target, old, False)
-                if offset > 0:
-                    _set_classes(target, [f"offset-lg-{offset}"], True)
-            applied[definition["id"]] = offset
-            continue
-
-        if "data-mobile-column-width" in attrs:
-            raw_m = str(requested).strip().casefold()
-            if raw_m in {"", "auto", "none"}:
-                for target in targets:
-                    old = [t for t in _classes(target) if _COL_MOBILE_RE.match(t)]
-                    _set_classes(target, old, False)
-                applied[definition["id"]] = "auto"
-                continue
-            try:
-                m_width = int(requested)
-            except (TypeError, ValueError) as exc:
-                raise WebsiteApiError(f"invalid mobile_column_width {requested!r}") from exc
-            if not 1 <= m_width <= 12:
-                raise WebsiteApiError("mobile_column_width must be 'auto' or between 1 and 12")
-            for target in targets:
-                old = [t for t in _classes(target) if _COL_MOBILE_RE.match(t)]
-                _set_classes(target, old, False)
-                _set_classes(target, [f"col-{m_width}"], True)
-            applied[definition["id"]] = m_width
-            continue
-
-        if definition["kind"] == "color":
-            for target in targets:
-                _apply_color_option(target, attrs, requested)
-            applied[definition["id"]] = requested
-            continue
-
-        if definition["kind"] == "image" or "data-background" in attrs:
-            for target in targets:
-                _apply_background_image(target, requested)
-            applied[definition["id"]] = requested
-            continue
-
-        if "data-background-position-overlay" in attrs:
-            pos = str(requested or "").strip()
-            if pos and not _CSS_POSITION_RE.match(pos):
-                raise WebsiteApiError(f"invalid background position {requested!r}")
-            for target in targets:
-                _set_style(target, "background-position", pos)
-            applied[definition["id"]] = requested
-            continue
-
-        if "data-toggle-bg-image" in attrs and (requested is False or str(requested).strip() == ""):
-            for target in targets:
-                _apply_background_image(target, "")
-            applied[definition["id"]] = requested
-            continue
-
-        if definition["choices"]:
-            # Allow clearing shape via "" / "none" / False even when not listed as a button
-            if any("data-shape" in ch["attributes"] for ch in definition["choices"]) and (
-                requested is False or str(requested).strip().casefold() in {"", "none"}
-            ):
-                for target in targets:
-                    _apply_shape_option(target, "")
-                applied[definition["id"]] = requested
-                continue
-            # Single-choice standalone we-button toggle (e.g., rounded-circle, shadow)
-            if len(definition["choices"]) == 1 and isinstance(requested, bool):
-                only_choice = definition["choices"][0]
-                only_attrs = {**attrs, **only_choice["attributes"]}
-                toggle_tokens = str(
-                    only_attrs.get("data-select-class")
-                    or only_attrs.get("data-toggle-class")
-                    or ""
-                ).split()
-                if toggle_tokens:
-                    for target in targets:
-                        _set_classes(target, toggle_tokens, requested)
-                    applied[definition["id"]] = requested
-                    continue
-            wanted = str(requested).casefold()
-            choice = next(
-                (
-                    item
-                    for item in definition["choices"]
-                    if wanted in {str(item["value"]).casefold(), str(item["label"]).casefold()}
-                ),
-                None,
-            )
-            if choice is None:
-                raise WebsiteApiError(
-                    f"invalid value {requested!r} for option {option_id!r}; choose one of "
-                    f"{[item['label'] for item in definition['choices']]}"
-                )
-            for target in targets:
-                _apply_choice(target, definition["choices"], choice, attrs, api=api, requested=requested)
-        elif definition["kind"] == "boolean":
-            desired = _as_bool(requested)
-            token = attrs.get("data-toggle-class") or attrs.get("data-select-class") or ""
-            for target in targets:
-                _set_classes(target, token.split(), desired)
-        else:
-            for target in targets:
-                _apply_control_value(target, attrs, str(requested))
-        applied[definition["id"]] = requested
     return applied
 
 

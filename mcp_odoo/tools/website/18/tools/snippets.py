@@ -69,19 +69,18 @@ def list_snippets(
     }
 
 
-def _describe_structural_slots(region: str, website: int, database: str | None, start_index: int = 0) -> list[dict[str, Any]]:
+def _describe_structural_slots(
+    region: str,
+    website: int,
+    database: str | None,
+    page_url: str,
+    start_index: int = 0,
+) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
-    for slot in context._structural_slots_for_region(region):
-        try:
-            _, _, element, _ = context._load_structural_slot(slot, website, database)
-        except ValueError:
-            if slot.optional:
-                continue
-            raise
-        desc = snippet_descriptions_from_element(element)
+    for slot in context._discover_structural_slots(region, website, database, page_url=page_url):
+        desc = snippet_descriptions_from_element(slot.element)
         desc["key"] = slot.key
-        if slot.label:
-            desc["name"] = slot.label
+        desc["name"] = slot.name
         desc["region"] = region
         desc["occurrence"] = 0
         desc["page_index"] = start_index + len(blocks)
@@ -113,7 +112,7 @@ def list_page_snippets(
             "page_id": page and page["id"],
             "page_url": url,
             "region": "header",
-            "snippets": _describe_structural_slots("header", website, database),
+            "snippets": _describe_structural_slots("header", website, database, url),
         }
     if region == "footer":
         _, _, footer_el = context._active_footer_view(website, database)
@@ -126,7 +125,9 @@ def list_page_snippets(
             desc["page_index"] = idx
             desc["region"] = "footer"
             blocks.append(desc)
-        blocks.extend(_describe_structural_slots("footer", website, database, start_index=len(blocks)))
+        blocks.extend(
+            _describe_structural_slots("footer", website, database, url, start_index=len(blocks))
+        )
         return {
             "website_id": website,
             "page_id": page and page["id"],
@@ -491,11 +492,8 @@ def edit_snippet(
     database: Database = None,
 ) -> dict:
     """Edit a regular page snippet through Odoo's protected ir.ui.view.save API."""
-    slot = context.STRUCTURAL_VIEW_SLOTS.get(snippet)
-    if slot is not None:
-        if slot.region == "header":
-            raise ValueError(f"use edit_header to edit header region {snippet!r}")
-        raise ValueError(f"use edit_footer to edit footer region {snippet!r}")
+    if snippet == "o_header":
+        raise ValueError("use edit_header to edit header options and slots")
     if snippet == "o_footer":
         raise ValueError("use edit_footer to edit footer blocks and options")
     if snippet.startswith("o_mega_menu_"):
@@ -506,9 +504,9 @@ def edit_snippet(
     with context._editor_lock(website, url, database):
         api = context._website_api(database)
         catalog = api.render_snippet_catalog(website)
-        view_id, root = context._page_view_arch(page, database)
-        selected = find_snippet(root, snippet, occurrence)
-        target_el = find_repeatable_item(selected, item) if item else selected
+        target_el, save_page = context._open_editable_target(
+            snippet, occurrence, item, page, website, database
+        )
         result = _apply_element_mutations(
             catalog,
             target_el,
@@ -527,7 +525,7 @@ def edit_snippet(
             text_styles=text_styles,
             text_tags=text_tags,
         )
-        context._save_page_view(view_id, root, website, database)
+        save_page()
         result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
     return {
         "website_id": website,
@@ -549,8 +547,8 @@ def remove_snippet(
 ) -> dict:
     """Remove a regular page or footer block through Odoo's editor save API."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    if snippet in context.STRUCTURAL_VIEW_SLOTS or snippet.startswith("o_mega_menu_"):
-        raise ValueError("structural view slots and mega-menu regions cannot be removed with remove_snippet")
+    if snippet == "o_header" or snippet.startswith("o_mega_menu_"):
+        raise ValueError("header and mega-menu regions cannot be removed with remove_snippet")
     if snippet != "o_footer" and page is None:
         raise ValueError("page_id or page_url is required")
     with context._editor_lock(website, url, database):

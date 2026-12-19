@@ -2,21 +2,31 @@
 
 from __future__ import annotations
 
-import re
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
 
+from lxml import html as lxml_html
 from pydantic import Field
 
-from mcp_odoo.tools.runtime import call, call_public, config
+from mcp_odoo.tools.runtime import call, call_public, config, fetch_page_html
 
-from ..api import WebsiteApi, page_wrap, parse_view_arch, serialize_view
+from ..api import (
+    WebsiteApi,
+    find_repeatable_item,
+    find_snippet,
+    page_wrap,
+    parse_view_arch,
+    serialize_view,
+    snippet_descriptions_from_element,
+)
 
 _cfg = config
 _call = call
 _call_public = call_public
+_fetch_page_html = fetch_page_html
 _EDITOR_LOCKS: dict[tuple[int, str], threading.Lock] = {}
 _EDITOR_LOCKS_GUARD = threading.Lock()
 
@@ -137,164 +147,171 @@ def _footer_snippets(footer_el: Any) -> list[Any]:
     ]
 
 
+_NON_EDITABLE_SLOT_TAGS = frozenset({"script", "link", "input", "textarea", "hr", "br", "owl-component"})
+_EXCLUDED_SLOT_ANCESTOR_CLASSES = frozenset({"o_not_editable", "js_usermenu", "js_language_selector", "o_header_mobile"})
+_EXCLUDED_SLOT_ANCESTOR_IDS = frozenset({"footer", "top_menu_collapse_mobile"})
+
+
 @dataclass(frozen=True)
-class StructuralViewSlot:
-    """Declarative descriptor for an Odoo structural view slot editable via ir.ui.view.save."""
+class DynamicStructuralSlot:
+    """Dynamically discovered editable structural slot from Odoo's rendered branded HTML."""
 
     key: str
     region: str
+    view_id: int
     view_key: str
-    xpaths: tuple[str, ...]
-    label: str | None = None
-    optional: bool = False
-    require_active: bool = False
-    global_options: bool = False
-    variant_param: str | None = None
+    name: str
+    xpath: str
+    element: Any
 
 
-STRUCTURAL_VIEW_SLOTS: dict[str, StructuralViewSlot] = {
-    slot.key: slot
-    for slot in (
-        StructuralViewSlot(
-            key="o_header",
-            region="header",
-            view_key="website.header_call_to_action",
-            xpaths=("//section",),
-            label="Header Call to Action",
-            global_options=True,
-        ),
-        StructuralViewSlot(
-            key="o_header_text",
-            region="header",
-            view_key="website.header_text_element",
-            xpaths=("//t[@t-else]/div", "//li/div"),
-            label="Header Text",
-            optional=True,
-            require_active=True,
-            variant_param="_txt_elt_content",
-        ),
-        StructuralViewSlot(
-            key="o_header_social_links",
-            region="header",
-            view_key="website.header_social_links",
-            xpaths=("//div[@data-snippet]", "//li/div/div", "//li/div"),
-            label="Header Social Links",
-            optional=True,
-            require_active=True,
-        ),
-        StructuralViewSlot(
-            key="o_header_brand_name",
-            region="header",
-            view_key="website.option_header_brand_name",
-            xpaths=("//a",),
-            label="Header Brand Name",
-            optional=True,
-            require_active=True,
-        ),
-        StructuralViewSlot(
-            key="o_header_sign_in",
-            region="header",
-            view_key="portal.user_sign_in",
-            xpaths=("//a",),
-            label="Header Sign In",
-            optional=True,
-            require_active=True,
-        ),
-        StructuralViewSlot(
-            key="o_footer_copyright",
-            region="footer",
-            view_key="website.footer_copyright_company_name",
-            xpaths=(
-                "//span[contains(concat(' ', normalize-space(@class), ' '), ' o_footer_copyright_name ')]",
-            ),
-            label="Copyright",
-            optional=True,
-        ),
-        StructuralViewSlot(
-            key="o_footer_scrolltop",
-            region="footer",
-            view_key="website.option_footer_scrolltop",
-            xpaths=("//div[@id='o_footer_scrolltop_wrapper']",),
-            label="Scroll to Top",
-            optional=True,
-            require_active=True,
-        ),
-    )
-}
+def _is_excluded_slot_node(element: Any) -> bool:
+    if not isinstance(element.tag, str) or element.tag.casefold() in _NON_EDITABLE_SLOT_TAGS:
+        return True
+    cur = element
+    while cur is not None:
+        if cur.get("data-oe-readonly") is not None:
+            return True
+        if cur.get("id") in _EXCLUDED_SLOT_ANCESTOR_IDS:
+            return True
+        if set(str(cur.get("class") or "").split()) & _EXCLUDED_SLOT_ANCESTOR_CLASSES:
+            return True
+        cur = cur.getparent()
+    return False
 
 
-def _structural_slots_for_region(region: str) -> list[StructuralViewSlot]:
-    return [slot for slot in STRUCTURAL_VIEW_SLOTS.values() if slot.region == region]
-
-
-def _active_region_variant_param(
+def _discover_structural_slots(
     region: str,
-    param_name: str,
     website_id: int,
     database: str | None,
-) -> str | None:
-    """Detect a QWeb t-set variant value declared by the active layout template for a region."""
-    records = _call(
+    page_url: str = "/",
+) -> list[DynamicStructuralSlot]:
+    """Discover active editable header/footer view slots dynamically from rendered branded HTML."""
+    rendered_html = _fetch_page_html(page_url, website_id=website_id, database=database)
+    doc = lxml_html.fromstring(rendered_html)
+    region_nodes = doc.xpath(f"//div[@id='wrapwrap']/{region}") or doc.xpath(f"//{region}")
+    if not region_nodes:
+        return []
+    region_root = region_nodes[0]
+
+    candidates: list[tuple[int, str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    for el in region_root.xpath(".//*[@data-oe-model='ir.ui.view'][@data-oe-id][@data-oe-xpath]"):
+        if _is_excluded_slot_node(el):
+            continue
+        if el.xpath(".//*[@data-oe-model='ir.ui.view']"):
+            continue
+        raw_id = str(el.get("data-oe-id") or "").strip()
+        xpath = str(el.get("data-oe-xpath") or "").strip()
+        if not raw_id.isdigit() or not xpath:
+            continue
+        pair = (int(raw_id), xpath)
+        if pair in seen:
+            continue
+        desc = snippet_descriptions_from_element(el)
+        if not (desc["text_fields"] or desc["links"] or desc["images"]):
+            continue
+        seen.add(pair)
+        candidates.append((pair[0], xpath, el))
+
+    if not candidates:
+        return []
+    view_ids = sorted({vid for vid, _, _ in candidates})
+    view_rows = _call(
         "ir.ui.view",
-        "search_read",
-        [[
-            ("active", "=", True),
-            ("key", "like", f"website.template_{region}_%"),
-            ("arch_db", "ilike", param_name),
-            "|",
-            ("website_id", "=", website_id),
-            ("website_id", "=", False),
-        ]],
-        {
-            "fields": ["id", "arch", "website_id"],
-            "limit": 10,
-            "order": "website_id desc, priority asc, id desc",
-        },
+        "read",
+        [view_ids],
+        {"fields": ["id", "key", "name"]},
         database,
     )
-    if not records:
-        return None
-    arch = str(records[0].get("arch") or "")
-    match = re.search(
-        rf't-set=["\']{re.escape(param_name)}["\'][^>]*t-valuef=["\']([A-Za-z0-9_-]+)["\']',
-        arch,
-    )
-    if match:
-        return match.group(1)
-    match = re.search(
-        rf't-set=["\']{re.escape(param_name)}["\'][^>]*t-value=["\']\'([A-Za-z0-9_-]+)\'["\']',
-        arch,
-    )
-    return match.group(1) if match else None
+    view_meta = {int(row["id"]): row for row in view_rows}
+    used_keys: dict[str, int] = {}
+    slots: list[DynamicStructuralSlot] = []
+    for view_id, xpath, el in candidates:
+        meta = view_meta.get(view_id, {})
+        view_key = str(meta.get("key") or f"ir.ui.view.{view_id}")
+        count = used_keys.get(view_key, 0)
+        used_keys[view_key] = count + 1
+        slot_key = f"{view_key}#{count}" if count else view_key
+        slots.append(
+            DynamicStructuralSlot(
+                key=slot_key,
+                region=region,
+                view_id=view_id,
+                view_key=view_key,
+                name=str(meta.get("name") or view_key),
+                xpath=xpath,
+                element=el,
+            )
+        )
+    return slots
 
 
-def _load_structural_slot(
-    slot: StructuralViewSlot,
+def _load_slot_arch_element(slot: DynamicStructuralSlot, database: str | None) -> Any:
+    """Reload the clean unbranded element from ir.ui.view.arch using the discovered xpath."""
+    view = _read_one("ir.ui.view", slot.view_id, ["arch"], database)
+    root = parse_view_arch(view["arch"])
+    matches = root.xpath(slot.xpath)
+    if not matches:
+        raise ValueError(f"structural view {slot.view_key!r} no longer matches xpath {slot.xpath!r}")
+    return matches[0]
+
+
+def _open_editable_target(
+    snippet: str,
+    occurrence: int,
+    item: str | None,
+    page: dict | None,
     website_id: int,
     database: str | None,
-) -> tuple[int, Any, Any, str]:
-    view = _find_website_view_by_key(slot.view_key, website_id, database)
-    if slot.require_active and not view.get("active", True):
-        raise ValueError(f"structural view {slot.view_key!r} is inactive")
-    root = parse_view_arch(view["arch"])
-    candidate_xpaths = list(slot.xpaths)
-    if slot.variant_param:
+) -> tuple[Any, Callable[[], None]]:
+    """Load an editable target element and a persistence callback for page, footer, or mega-menu blocks."""
+    if snippet == "o_footer":
+        footer_view_id, _, footer_el = _active_footer_view(website_id, database)
+        blocks = _footer_snippets(footer_el)
+        if occurrence < 0 or occurrence >= len(blocks):
+            raise ValueError(f"footer snippet occurrence {occurrence} was not found")
+        selected = blocks[occurrence]
+        target_el = find_repeatable_item(selected, item) if item else selected
+
+        def _save_footer() -> None:
+            _save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website_id, database)
+
+        return target_el, _save_footer
+
+    if snippet.startswith("o_mega_menu_"):
+        menu_id = _mega_menu_id(snippet)
+        record = _read_one("website.menu", menu_id, ["mega_menu_content", "mega_menu_classes"], database)
         try:
-            variant_val = _active_region_variant_param(slot.region, slot.variant_param, website_id, database)
-        except Exception:
-            variant_val = None
-        if variant_val:
-            candidate_xpaths = [
-                f"//t[@t-if=\"{slot.variant_param} == '{variant_val}'\"]/div",
-                f"//t[@t-elif=\"{slot.variant_param} == '{variant_val}'\"]/div",
-                *candidate_xpaths,
-            ]
-    for xpath in candidate_xpaths:
-        rel_xpath = "." + xpath if xpath.startswith("//") else xpath
-        matches = root.xpath(rel_xpath)
-        if matches:
-            return int(view["id"]), root, matches[0], xpath
-    raise ValueError(f"structural view {slot.view_key!r} has no editable element")
+            selected = _mega_menu_root(
+                record.get("mega_menu_content") or "",
+                record.get("mega_menu_classes") or "",
+            )
+        except Exception as exc:
+            raise ValueError(f"mega menu {menu_id} has invalid editable HTML") from exc
+        target_el = find_repeatable_item(selected, item) if item else selected
+
+        def _save_mega_menu() -> None:
+            write_vals: dict[str, Any] = {
+                "mega_menu_content": "".join(serialize_view(child) for child in selected),
+            }
+            new_classes = _mega_menu_classes_from_root(selected)
+            if new_classes != (record.get("mega_menu_classes") or ""):
+                write_vals["mega_menu_classes"] = new_classes
+            _call("website.menu", "write", [[menu_id], write_vals], {}, database)
+
+        return target_el, _save_mega_menu
+
+    if page is None:
+        raise ValueError("page_id or page_url is required")
+    view_id, root = _page_view_arch(page, database)
+    selected = find_snippet(root, snippet, occurrence)
+    target_el = find_repeatable_item(selected, item) if item else selected
+
+    def _save_page() -> None:
+        _save_page_view(view_id, root, website_id, database)
+
+    return target_el, _save_page
 
 
 def _save_view_section(

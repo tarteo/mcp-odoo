@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from typing import Any
+from urllib.parse import quote, urljoin
 
 import odooly
 from odooly.exceptions import Error as OdoolyError, ServerError as OdoolyServerError
@@ -234,3 +235,28 @@ class OdooClient:
             ) from exc
         except (OSError, RuntimeError) as exc:
             raise OdooError(f"Odoo call {model}.{method} failed: {exc}") from exc
+
+    def fetch_page_html(
+        self,
+        path: str = "/",
+        website_id: int | None = None,
+        database: str | None = None,
+    ) -> str:
+        """Fetch rendered website HTML through the authenticated odooly Webclient session."""
+        resolved_db = _resolve_database(self.instance, database)
+        client = self._get_client(resolved_db)
+        if not getattr(client, "web", None):
+            raise OdooError("fetching rendered website HTML requires an odooly Webclient (/web) session")
+        normalized = "/" + str(path or "/").lstrip("/")
+        if website_id is not None:
+            target_path = f"/website/force/{int(website_id)}?path={quote(normalized, safe='/')}"
+        else:
+            target_path = normalized
+        url = urljoin(f"{self.instance.url}/", target_path.lstrip("/"))
+        try:
+            body = client._http.request(url, method="GET")
+        except (OdoolyError, OdoolyServerError, OSError, RuntimeError) as exc:
+            raise OdooError(f"Odoo page fetch failed for {normalized!r}: {_format_server_error(exc)}") from exc
+        if isinstance(body, bytes):
+            return body.decode("utf-8", errors="replace")
+        return str(body)

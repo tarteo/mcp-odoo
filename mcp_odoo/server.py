@@ -140,6 +140,16 @@ def _call_public(
     return client.call_public(model, method, ids, params, database=database)
 
 
+def _fetch_page_html(
+    path: str = "/",
+    website_id: int | None = None,
+    database: str | None = None,
+) -> str:
+    return OdooClient(_cfg().instance).fetch_page_html(
+        path=path, website_id=website_id, database=database
+    )
+
+
 def _parameter_annotation(parameter: dict[str, Any]) -> Any:
     parameter_type = parameter["type"]
     annotation: Any = {

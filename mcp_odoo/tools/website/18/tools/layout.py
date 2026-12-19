@@ -1,4 +1,4 @@
-"""Odoo 18 website header and footer structural editing tools."""
+"""Odoo 18 website header, footer, and mega-menu structural editing tools."""
 
 from __future__ import annotations
 
@@ -9,22 +9,39 @@ from pydantic import Field
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
-from ..api import (
-    apply_local_customize_options,
-    customize_option_definitions,
-    edit_snippet_elements,
-    find_repeatable_item,
-    parse_view_arch,
-    serialize_view,
-    set_link_classes,
-)
+from ..api import edit_snippet_elements, set_link_classes
 from . import context, customize, snippets
 from .context import WebsiteId
 from .snippets import TextStyleName, TextTagName
 
 
-def _edit_structural_slot(
-    slot: context.StructuralViewSlot,
+def _resolve_dynamic_slot(
+    region: str,
+    slot_key: str | None,
+    website: int,
+    database: str | None,
+    page_url: str,
+) -> context.DynamicStructuralSlot:
+    slots = {
+        slot.key: slot
+        for slot in context._discover_structural_slots(region, website, database, page_url=page_url)
+    }
+    if not slots:
+        raise ValueError(f"no editable {region} slots were discovered on website {website}")
+    if slot_key is None:
+        if len(slots) == 1:
+            return next(iter(slots.values()))
+        raise ValueError(
+            f"slot is required when editing {region} content; choose one of {sorted(slots)}"
+        )
+    selected = slots.get(slot_key)
+    if selected is None:
+        raise ValueError(f"unknown {region} slot {slot_key!r}; choose one of {sorted(slots)}")
+    return selected
+
+
+def _edit_dynamic_slot(
+    slot: context.DynamicStructuralSlot,
     website: int,
     database: str | None,
     *,
@@ -34,7 +51,7 @@ def _edit_structural_slot(
     duplicate_items: list[str] | None = None,
     remove_items: list[str] | None = None,
 ) -> dict[str, Any]:
-    view_id, _, element, xpath = context._load_structural_slot(slot, website, database)
+    element = context._load_slot_arch_element(slot, database)
     applied_lc = set_link_classes(element, link_classes) if link_classes is not None else None
     res = edit_snippet_elements(
         element,
@@ -45,7 +62,7 @@ def _edit_structural_slot(
         remove_items,
         None,
     )
-    context._save_view_section(view_id, element, xpath, website, database)
+    context._save_view_section(slot.view_id, element, slot.xpath, website, database)
     out: dict[str, Any] = {
         "slot": slot.key,
         "texts": res["texts"],
@@ -53,48 +70,6 @@ def _edit_structural_slot(
     if applied_lc is not None:
         out["link_classes"] = applied_lc
     return out
-
-
-def _apply_footer_global_options(
-    api: Any,
-    catalog: Any,
-    options: dict[str, Any],
-    website: int,
-    database: str | None,
-) -> dict[str, Any]:
-    all_defs = customize_option_definitions(catalog)
-    scrolltop_ids = {
-        opt["id"]
-        for opt in all_defs
-        if opt.get("apply_to") == "#o_footer_scrolltop_wrapper"
-    }
-    scrolltop_opts = {k: v for k, v in options.items() if k in scrolltop_ids}
-    global_opts = {k: v for k, v in options.items() if k not in scrolltop_ids}
-    applied = (
-        customize._apply_global_customize_options(api, catalog, global_opts, website, database)
-        if global_opts
-        else {}
-    )
-    if scrolltop_opts:
-        st_view = context._find_website_view_by_key("website.option_footer_scrolltop", website, database)
-        st_root = parse_view_arch(st_view["arch"])
-        st_matches = st_root.xpath('.//div[@id="o_footer_scrolltop_wrapper"]')
-        if not st_matches:
-            raise ValueError("footer scrolltop view has no #o_footer_scrolltop_wrapper")
-        st_wrap = st_matches[0]
-        footer_shell = parse_view_arch("<root><div id='wrapwrap'><footer></footer></div></root>")
-        footer_shell.xpath(".//footer")[0].append(st_wrap)
-        applied.update(
-            apply_local_customize_options(catalog, footer_shell.xpath(".//footer")[0], scrolltop_opts, api=api)
-        )
-        context._save_view_section(
-            int(st_view["id"]),
-            st_wrap,
-            "//div[@id='o_footer_scrolltop_wrapper']",
-            website,
-            database,
-        )
-    return applied
 
 
 @tool_name("edit_header")
@@ -109,9 +84,8 @@ def edit_header(
         str | None,
         Field(
             description=(
-                "Header slot key from list_page_snippets(region='header') to edit "
-                "(e.g. 'o_header', 'o_header_text', 'o_header_social_links', 'o_header_brand_name', "
-                "or 'o_header_sign_in'). Defaults to 'o_header' when slot content arguments are provided."
+                "Header slot key (full ir.ui.view key) from list_page_snippets(region='header'), "
+                "for example 'website.header_call_to_action' or 'website.header_text_element'."
             ),
         ),
     ] = None,
@@ -137,20 +111,11 @@ def edit_header(
     ] = None,
     database: Database = None,
 ) -> dict:
-    """Edit Odoo 18 website header options and editable header slots through protected APIs."""
+    """Edit Odoo 18 website header options and dynamically discovered header slots through protected APIs."""
     has_slot_edits = any((texts, links, link_classes, duplicate_items, remove_items))
     if not options and not has_slot_edits:
         raise ValueError("provide options, texts, links, link_classes, duplicate_items, and/or remove_items")
     website, url, _ = context._editor_target(None, None, website_id, database)
-    header_slots = {s.key: s for s in context._structural_slots_for_region("header")}
-    selected_slot: context.StructuralViewSlot | None = None
-    if has_slot_edits or slot is not None:
-        slot_key = slot or "o_header"
-        selected_slot = header_slots.get(slot_key)
-        if selected_slot is None:
-            raise ValueError(
-                f"unknown header slot {slot_key!r}; choose one of {sorted(header_slots)}"
-            )
     with context._editor_lock(website, url, database):
         api = context._website_api(database)
         catalog = api.render_snippet_catalog(website)
@@ -160,17 +125,21 @@ def edit_header(
             else {}
         )
         slot_result: dict[str, Any] = {"texts": []}
-        if selected_slot is not None and has_slot_edits:
-            slot_result = _edit_structural_slot(
-                selected_slot,
-                website,
-                database,
-                texts=texts,
-                links=links,
-                link_classes=link_classes,
-                duplicate_items=duplicate_items,
-                remove_items=remove_items,
-            )
+        if has_slot_edits or slot is not None:
+            selected_slot = _resolve_dynamic_slot("header", slot, website, database, url)
+            if has_slot_edits:
+                slot_result = _edit_dynamic_slot(
+                    selected_slot,
+                    website,
+                    database,
+                    texts=texts,
+                    links=links,
+                    link_classes=link_classes,
+                    duplicate_items=duplicate_items,
+                    remove_items=remove_items,
+                )
+            else:
+                slot_result = {"slot": selected_slot.key, "texts": []}
     return {
         "website_id": website,
         "page_url": url,
@@ -202,8 +171,8 @@ def edit_footer(
         str | None,
         Field(
             description=(
-                "Footer structural view slot key from list_page_snippets(region='footer') "
-                "(e.g. 'o_footer_copyright'). Cannot be combined with occurrence."
+                "Footer structural view slot key (full ir.ui.view key) from list_page_snippets(region='footer'), "
+                "for example 'website.footer_copyright_company_name'. Cannot be combined with occurrence."
             ),
         ),
     ] = None,
@@ -246,7 +215,7 @@ def edit_footer(
     ] = None,
     database: Database = None,
 ) -> dict:
-    """Edit Odoo 18 website footer options, structural footer slots, or footer blocks through protected APIs."""
+    """Edit Odoo 18 website footer options, dynamically discovered footer slots, or footer blocks."""
     if occurrence is not None and slot is not None:
         raise ValueError("provide either occurrence or slot, not both")
     has_block_edits = any(
@@ -273,17 +242,14 @@ def edit_footer(
         api = context._website_api(database)
         catalog = api.render_snippet_catalog(website)
         if slot is not None:
-            footer_slots = {s.key: s for s in context._structural_slots_for_region("footer")}
-            selected_slot = footer_slots.get(slot)
-            if selected_slot is None:
-                raise ValueError(
-                    f"unknown footer slot {slot!r}; choose one of {sorted(footer_slots)}"
-                )
             if any((item, images, background_images, device_visibility, spacing, text_align, text_styles, text_tags)):
-                raise ValueError("footer slot editing supports options, texts, links, link_classes, duplicate_items, and remove_items only")
-            applied_opts = _apply_footer_global_options(api, catalog, options, website, database) if options else {}
+                raise ValueError(
+                    "footer slot editing supports options, texts, links, link_classes, duplicate_items, and remove_items only"
+                )
+            applied_opts = customize._apply_footer_global_options(api, catalog, options, website, database) if options else {}
+            selected_slot = _resolve_dynamic_slot("footer", slot, website, database, url)
             slot_result = (
-                _edit_structural_slot(
+                _edit_dynamic_slot(
                     selected_slot,
                     website,
                     database,
@@ -305,20 +271,19 @@ def edit_footer(
             }
         if occurrence is None:
             if has_block_edits:
-                raise ValueError("occurrence is required to edit footer block content; use slot='o_footer_copyright' for copyright")
-            applied_opts = _apply_footer_global_options(api, catalog, options or {}, website, database)
+                raise ValueError(
+                    "occurrence is required to edit footer block content; pass slot from list_page_snippets(region='footer') for structural slots"
+                )
+            applied_opts = customize._apply_footer_global_options(api, catalog, options or {}, website, database)
             return {
                 "website_id": website,
                 "page_url": url,
                 "options": applied_opts,
                 "saved": True,
             }
-        footer_view_id, _, footer_el = context._active_footer_view(website, database)
-        blocks = context._footer_snippets(footer_el)
-        if occurrence < 0 or occurrence >= len(blocks):
-            raise ValueError(f"footer snippet occurrence {occurrence} was not found")
-        selected = blocks[occurrence]
-        target_el = find_repeatable_item(selected, item) if item else selected
+        target_el, save_footer = context._open_editable_target(
+            "o_footer", occurrence, item, None, website, database
+        )
         result = snippets._apply_element_mutations(
             catalog,
             target_el,
@@ -337,7 +302,7 @@ def edit_footer(
             text_styles=text_styles,
             text_tags=text_tags,
         )
-        context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
+        save_footer()
         result.update({"occurrence": occurrence, "saved": True})
     return {
         "website_id": website,
@@ -401,15 +366,9 @@ def edit_mega_menu(
     with context._editor_lock(website, url, database):
         api = context._website_api(database)
         catalog = api.render_snippet_catalog(website)
-        record = context._read_one("website.menu", menu_id, ["mega_menu_content", "mega_menu_classes"], database)
-        try:
-            selected = context._mega_menu_root(
-                record.get("mega_menu_content") or "",
-                record.get("mega_menu_classes") or "",
-            )
-        except Exception as exc:
-            raise ValueError(f"mega menu {menu_id} has invalid editable HTML") from exc
-        target_el = find_repeatable_item(selected, item) if item else selected
+        target_el, save_mega_menu = context._open_editable_target(
+            f"o_mega_menu_{menu_id}", 0, item, None, website, database
+        )
         result = snippets._apply_element_mutations(
             catalog,
             target_el,
@@ -428,19 +387,7 @@ def edit_mega_menu(
             text_styles=text_styles,
             text_tags=text_tags,
         )
-        write_vals: dict[str, Any] = {
-            "mega_menu_content": "".join(serialize_view(child) for child in selected),
-        }
-        new_classes = context._mega_menu_classes_from_root(selected)
-        if new_classes != (record.get("mega_menu_classes") or ""):
-            write_vals["mega_menu_classes"] = new_classes
-        context._call(
-            "website.menu",
-            "write",
-            [[menu_id], write_vals],
-            {},
-            database,
-        )
+        save_mega_menu()
         result.update({"menu_id": menu_id, "saved": True})
     return {
         "website_id": website,
