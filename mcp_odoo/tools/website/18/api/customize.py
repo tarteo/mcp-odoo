@@ -12,6 +12,7 @@ from lxml.cssselect import CSSSelector
 from .dom import (
     WebsiteApiError,
     _COL_LG_RE,
+    _COL_MOBILE_RE,
     _CSS_COLOR_RE,
     _CSS_GRADIENT_RE,
     _CSS_POSITION_RE,
@@ -59,11 +60,13 @@ _COLUMN_COUNT_CLASSES = {
 }
 
 
-def _resolve_relative_target(element: etree._Element, relative_selector: str | None) -> etree._Element | None:
-    """Resolve Odoo's data-target / data-apply-to relative selector against an element."""
+def _resolve_relative_targets(element: etree._Element, relative_selector: str | None) -> list[etree._Element]:
+    """Resolve all elements matching Odoo's data-target / data-apply-to relative selector."""
     if not relative_selector or not relative_selector.strip():
-        return element
+        return [element]
     tree = element.getroottree()
+    results: list[etree._Element] = []
+    seen: set[int] = set()
     for branch in _split_selector_branches(relative_selector):
         direct_child = branch.startswith(">")
         sub = branch[1:].strip() if direct_child else branch
@@ -72,29 +75,39 @@ def _resolve_relative_target(element: etree._Element, relative_selector: str | N
             if direct_child
             else [c for c in element.iterdescendants() if isinstance(c.tag, str)]
         )
+        branch_found = False
         for candidate in candidates:
             if _selector_branch_matches(candidate, sub):
-                return candidate
-        # Fallback for nested descendant CSS selectors without leading '>'
-        if not direct_child:
+                branch_found = True
+                if id(candidate) not in seen:
+                    seen.add(id(candidate))
+                    results.append(candidate)
+        if not branch_found and not direct_child:
             try:
                 matched = set(CSSSelector(sub)(tree))
                 for candidate in candidates:
-                    if candidate in matched:
-                        return candidate
+                    if candidate in matched and id(candidate) not in seen:
+                        seen.add(id(candidate))
+                        results.append(candidate)
             except Exception:
                 pass
-    return None
+    return results
 
 
-def _match_option_element(
+def _resolve_relative_target(element: etree._Element, relative_selector: str | None) -> etree._Element | None:
+    """Resolve Odoo's data-target / data-apply-to relative selector against an element."""
+    matches = _resolve_relative_targets(element, relative_selector)
+    return matches[0] if matches else None
+
+
+def _match_option_elements(
     catalog: etree._Element,
     selected: etree._Element,
     selector: str,
     exclude: str | None,
     target_sel: str | None,
     apply_to: str | None = None,
-) -> etree._Element | None:
+) -> list[etree._Element]:
     candidates = [selected, *selected.iterdescendants()]
     matched = None
     for candidate in candidates:
@@ -107,16 +120,25 @@ def _match_option_element(
         matched = candidate
         break
     if matched is None:
-        return None
+        return []
     resolved = _resolve_relative_target(matched, target_sel)
     if resolved is None:
-        return None
+        return []
     if apply_to:
-        applied_target = _resolve_relative_target(resolved, apply_to)
-        if applied_target is None:
-            return None
-        return applied_target
-    return resolved
+        return _resolve_relative_targets(resolved, apply_to)
+    return [resolved]
+
+
+def _match_option_element(
+    catalog: etree._Element,
+    selected: etree._Element,
+    selector: str,
+    exclude: str | None,
+    target_sel: str | None,
+    apply_to: str | None = None,
+) -> etree._Element | None:
+    matches = _match_option_elements(catalog, selected, selector, exclude, target_sel, apply_to)
+    return matches[0] if matches else None
 
 
 def customize_option_definitions(
@@ -151,6 +173,17 @@ def customize_option_definitions(
                     "Column Offset (0-11)",
                     [{"value": str(n), "label": str(n), "attributes": {"data-column-offset": str(n)}} for n in range(0, 12)],
                 ),
+                (
+                    "mobile_column_width",
+                    "Mobile Column Width (auto or 1-12)",
+                    [
+                        {"value": "auto", "label": "auto", "attributes": {"data-mobile-column-width": "auto"}},
+                        *[
+                            {"value": str(n), "label": str(n), "attributes": {"data-mobile-column-width": str(n)}}
+                            for n in range(1, 13)
+                        ],
+                    ],
+                ),
             ):
                 index = used.get(opt_name, 0)
                 used[opt_name] = index + 1
@@ -161,8 +194,11 @@ def customize_option_definitions(
                         current = token.removeprefix("col-lg-")
                     elif opt_name == "column_offset" and _OFFSET_LG_RE.match(token):
                         current = token.removeprefix("offset-lg-")
+                    elif opt_name == "mobile_column_width" and _COL_MOBILE_RE.match(token):
+                        current = token.removeprefix("col-")
+                default_val = "0" if opt_name == "column_offset" else ("auto" if opt_name == "mobile_column_width" else None)
                 for ch in choices_list:
-                    ch["active"] = ch["value"] == (current or ("0" if opt_name == "column_offset" else None))
+                    ch["active"] = ch["value"] == (current or default_val)
                 definitions.append(
                     {
                         "id": opt_id,
@@ -244,6 +280,20 @@ def customize_option_definitions(
                         "attributes": dict(choice.attrib),
                     }
                 )
+            if (
+                not choices
+                and str(control.tag).casefold() == "we-range"
+                and "|" in str(control.get("data-select-class") or "")
+            ):
+                for part in str(control.get("data-select-class") or "").split("|"):
+                    token = part.strip()
+                    choices.append(
+                        {
+                            "value": token,
+                            "label": token or "none",
+                            "attributes": {"data-select-class": token},
+                        }
+                    )
             kind = _option_kind(control, choices)
             current_value = _option_current_value(target, control, choices, kind)
             for choice in choices:
@@ -368,6 +418,8 @@ def _option_kind(control: etree._Element, choices: list[dict[str, Any]]) -> str:
         return "color"
     if tag == "we-imagepicker":
         return "image"
+    if tag == "we-range" and choices:
+        return "select"
     if tag in {"we-input", "we-range", "we-urlpicker", "we-gpspicker", "we-datetimepicker", "we-datepicker"}:
         return "input"
     if tag == "we-checkbox" or "data-toggle-class" in control.attrib:
@@ -560,7 +612,7 @@ def apply_local_customize_options(
             definition = matches[0] if len(matches) == 1 else None
         if definition is None:
             raise WebsiteApiError(f"unknown customize option {option_id!r}")
-        target = _match_option_element(
+        targets = _match_option_elements(
             catalog,
             selected,
             definition["selector"],
@@ -568,8 +620,8 @@ def apply_local_customize_options(
             definition.get("target"),
             definition.get("apply_to"),
         )
-        if target is None:
-            target = selected
+        if not targets:
+            targets = [selected]
         attrs = definition["attributes"]
 
         if "data-column-width" in attrs:
@@ -579,9 +631,10 @@ def apply_local_customize_options(
                 raise WebsiteApiError(f"invalid column_width {requested!r}") from exc
             if not 1 <= width <= 12:
                 raise WebsiteApiError("column_width must be between 1 and 12")
-            old = [t for t in _classes(target) if _COL_LG_RE.match(t)]
-            _set_classes(target, old, False)
-            _set_classes(target, [f"col-lg-{width}"], True)
+            for target in targets:
+                old = [t for t in _classes(target) if _COL_LG_RE.match(t)]
+                _set_classes(target, old, False)
+                _set_classes(target, [f"col-lg-{width}"], True)
             applied[definition["id"]] = width
             continue
 
@@ -592,20 +645,44 @@ def apply_local_customize_options(
                 raise WebsiteApiError(f"invalid column_offset {requested!r}") from exc
             if not 0 <= offset <= 11:
                 raise WebsiteApiError("column_offset must be between 0 and 11")
-            old = [t for t in _classes(target) if _OFFSET_LG_RE.match(t)]
-            _set_classes(target, old, False)
-            if offset > 0:
-                _set_classes(target, [f"offset-lg-{offset}"], True)
+            for target in targets:
+                old = [t for t in _classes(target) if _OFFSET_LG_RE.match(t)]
+                _set_classes(target, old, False)
+                if offset > 0:
+                    _set_classes(target, [f"offset-lg-{offset}"], True)
             applied[definition["id"]] = offset
             continue
 
+        if "data-mobile-column-width" in attrs:
+            raw_m = str(requested).strip().casefold()
+            if raw_m in {"", "auto", "none"}:
+                for target in targets:
+                    old = [t for t in _classes(target) if _COL_MOBILE_RE.match(t)]
+                    _set_classes(target, old, False)
+                applied[definition["id"]] = "auto"
+                continue
+            try:
+                m_width = int(requested)
+            except (TypeError, ValueError) as exc:
+                raise WebsiteApiError(f"invalid mobile_column_width {requested!r}") from exc
+            if not 1 <= m_width <= 12:
+                raise WebsiteApiError("mobile_column_width must be 'auto' or between 1 and 12")
+            for target in targets:
+                old = [t for t in _classes(target) if _COL_MOBILE_RE.match(t)]
+                _set_classes(target, old, False)
+                _set_classes(target, [f"col-{m_width}"], True)
+            applied[definition["id"]] = m_width
+            continue
+
         if definition["kind"] == "color":
-            _apply_color_option(target, attrs, requested)
+            for target in targets:
+                _apply_color_option(target, attrs, requested)
             applied[definition["id"]] = requested
             continue
 
         if definition["kind"] == "image" or "data-background" in attrs:
-            _apply_background_image(target, requested)
+            for target in targets:
+                _apply_background_image(target, requested)
             applied[definition["id"]] = requested
             continue
 
@@ -613,12 +690,14 @@ def apply_local_customize_options(
             pos = str(requested or "").strip()
             if pos and not _CSS_POSITION_RE.match(pos):
                 raise WebsiteApiError(f"invalid background position {requested!r}")
-            _set_style(target, "background-position", pos)
+            for target in targets:
+                _set_style(target, "background-position", pos)
             applied[definition["id"]] = requested
             continue
 
         if "data-toggle-bg-image" in attrs and (requested is False or str(requested).strip() == ""):
-            _apply_background_image(target, "")
+            for target in targets:
+                _apply_background_image(target, "")
             applied[definition["id"]] = requested
             continue
 
@@ -627,7 +706,8 @@ def apply_local_customize_options(
             if any("data-shape" in ch["attributes"] for ch in definition["choices"]) and (
                 requested is False or str(requested).strip().casefold() in {"", "none"}
             ):
-                _apply_shape_option(target, "")
+                for target in targets:
+                    _apply_shape_option(target, "")
                 applied[definition["id"]] = requested
                 continue
             # Single-choice standalone we-button toggle (e.g., rounded-circle, shadow)
@@ -640,7 +720,8 @@ def apply_local_customize_options(
                     or ""
                 ).split()
                 if toggle_tokens:
-                    _set_classes(target, toggle_tokens, requested)
+                    for target in targets:
+                        _set_classes(target, toggle_tokens, requested)
                     applied[definition["id"]] = requested
                     continue
             wanted = str(requested).casefold()
@@ -657,13 +738,16 @@ def apply_local_customize_options(
                     f"invalid value {requested!r} for option {option_id!r}; choose one of "
                     f"{[item['label'] for item in definition['choices']]}"
                 )
-            _apply_choice(target, definition["choices"], choice, attrs, api=api, requested=requested)
+            for target in targets:
+                _apply_choice(target, definition["choices"], choice, attrs, api=api, requested=requested)
         elif definition["kind"] == "boolean":
             desired = _as_bool(requested)
             token = attrs.get("data-toggle-class") or attrs.get("data-select-class") or ""
-            _set_classes(target, token.split(), desired)
+            for target in targets:
+                _set_classes(target, token.split(), desired)
         else:
-            _apply_control_value(target, attrs, str(requested))
+            for target in targets:
+                _apply_control_value(target, attrs, str(requested))
         applied[definition["id"]] = requested
     return applied
 
@@ -731,9 +815,13 @@ def _apply_control_value(target: etree._Element, attrs: dict[str, Any], value: s
         formatted = value.strip()
         if formatted and unit and re.fullmatch(r"-?(?:\d+\.?\d*|\.\d+)", formatted):
             formatted = f"{formatted}{unit}"
-        if formatted and property_name in {"border-width", "border-radius"} and "!important" not in formatted:
+        if formatted and property_name in {"border-width", "border-radius", "width"} and "!important" not in formatted:
             formatted = f"{formatted} !important"
         _set_style(target, property_name, formatted)
+        extra_cls = str(attrs.get("data-extra-class") or "").strip()
+        if extra_cls:
+            is_zero = not formatted or bool(re.fullmatch(r"0(?:[a-z%]+)?(?:\s*!important)?", formatted, re.IGNORECASE))
+            _set_classes(target, extra_cls.split(), not is_zero)
     if "data-select-attribute" in attrs:
         attribute = str(attrs.get("data-attribute-name") or attrs.get("data-name") or "")
         if attribute:

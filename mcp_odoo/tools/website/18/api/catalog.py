@@ -155,6 +155,27 @@ class WebsiteApi:
                     node.remove(child)
                     continue
                 child.attrib.pop("t-if", None)
+            if "t-foreach" in child.attrib and child.get("t-as"):
+                seq = _eval_qweb_expr(child.get("t-foreach") or "", local_scope)
+                var_name = str(child.get("t-as") or "").strip()
+                if isinstance(seq, (list, tuple, range)) and var_name:
+                    index = node.index(child)
+                    node.remove(child)
+                    offset = 0
+                    for item_val in seq:
+                        clone = copy.deepcopy(child)
+                        clone.attrib.pop("t-foreach", None)
+                        clone.attrib.pop("t-as", None)
+                        iter_scope = dict(local_scope)
+                        iter_scope[var_name] = item_val
+                        wrapper = etree.Element("_iter")
+                        wrapper.append(clone)
+                        self._expand_option_t_calls(wrapper, iter_scope, depth + 1)
+                        for piece in list(wrapper):
+                            wrapper.remove(piece)
+                            node.insert(index + offset, piece)
+                            offset += 1
+                    continue
             if child.tag == "t" and child.get("t-set"):
                 _apply_qweb_t_set(child, local_scope)
                 node.remove(child)
@@ -416,6 +437,11 @@ def _eval_qweb_ast(node: ast.AST, scope: dict[str, Any]) -> Any:
     if isinstance(node, ast.IfExp):
         cond = _eval_qweb_ast(node.test, scope)
         return _eval_qweb_ast(node.body if cond else node.orelse, scope)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range":
+        args = [_eval_qweb_ast(arg, scope) for arg in node.args]
+        if args and all(isinstance(a, int) for a in args) and len(args) <= 3:
+            return list(range(*args))
+        return None
     if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
         left = _eval_qweb_ast(node.left, scope)
         right = _eval_qweb_ast(node.comparators[0], scope)

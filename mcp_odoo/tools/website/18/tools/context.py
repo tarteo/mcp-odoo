@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -135,22 +136,71 @@ def _footer_snippets(footer_el: Any) -> list[Any]:
     ]
 
 
-def _header_cta_view(website_id: int, database: str | None) -> tuple[int, Any, Any]:
-    view = _find_website_view_by_key("website.header_call_to_action", website_id, database)
-    root = parse_view_arch(view["arch"])
-    matches = root.xpath(".//section")
-    if not matches:
-        raise ValueError("header call-to-action view has no editable section")
-    return int(view["id"]), root, matches[0]
+@dataclass(frozen=True)
+class StructuralViewSlot:
+    """Declarative descriptor for an Odoo structural view slot editable via ir.ui.view.save."""
+
+    key: str
+    region: str
+    view_key: str
+    xpaths: tuple[str, ...]
+    label: str | None = None
+    optional: bool = False
+    require_active: bool = False
+    global_options: bool = False
 
 
-def _copyright_view(website_id: int, database: str | None) -> tuple[int, Any, Any]:
-    view = _find_website_view_by_key("website.footer_copyright_company_name", website_id, database)
+STRUCTURAL_VIEW_SLOTS: dict[str, StructuralViewSlot] = {
+    slot.key: slot
+    for slot in (
+        StructuralViewSlot(
+            key="o_header",
+            region="header",
+            view_key="website.header_call_to_action",
+            xpaths=("//section",),
+            global_options=True,
+        ),
+        StructuralViewSlot(
+            key="o_header_text",
+            region="header",
+            view_key="website.header_text_element",
+            xpaths=("//t[@t-else]/div", "//li/div"),
+            optional=True,
+            require_active=True,
+        ),
+        StructuralViewSlot(
+            key="o_footer_copyright",
+            region="footer",
+            view_key="website.footer_copyright_company_name",
+            xpaths=(
+                "//span[contains(concat(' ', normalize-space(@class), ' '), ' o_footer_copyright_name ')]",
+            ),
+            label="Copyright",
+            optional=True,
+        ),
+    )
+}
+
+
+def _structural_slots_for_region(region: str) -> list[StructuralViewSlot]:
+    return [slot for slot in STRUCTURAL_VIEW_SLOTS.values() if slot.region == region]
+
+
+def _load_structural_slot(
+    slot: StructuralViewSlot,
+    website_id: int,
+    database: str | None,
+) -> tuple[int, Any, Any, str]:
+    view = _find_website_view_by_key(slot.view_key, website_id, database)
+    if slot.require_active and not view.get("active", True):
+        raise ValueError(f"structural view {slot.view_key!r} is inactive")
     root = parse_view_arch(view["arch"])
-    matches = root.xpath('.//span[contains(concat(" ", normalize-space(@class), " "), " o_footer_copyright_name ")]')
-    if not matches:
-        raise ValueError("footer copyright view has no editable copyright span")
-    return int(view["id"]), root, matches[0]
+    for xpath in slot.xpaths:
+        rel_xpath = "." + xpath if xpath.startswith("//") else xpath
+        matches = root.xpath(rel_xpath)
+        if matches:
+            return int(view["id"]), root, matches[0], xpath
+    raise ValueError(f"structural view {slot.view_key!r} has no editable element")
 
 
 def _save_view_section(
@@ -263,6 +313,14 @@ def _page_record(
     if not records:
         raise ValueError(f"website page {normalized!r} was not found")
     if website_id is None and len(records) > 1:
+        distinct_websites = {
+            _m2o_id(rec.get("website_id"))
+            for rec in records
+            if _m2o_id(rec.get("website_id")) is not None
+        }
+        specific = [rec for rec in records if _m2o_id(rec.get("website_id")) is not None]
+        if len(distinct_websites) == 1 and len(specific) == 1:
+            return specific[0]
         raise ValueError(
             f"multiple pages use {normalized!r}; provide website_id or page_id"
         )

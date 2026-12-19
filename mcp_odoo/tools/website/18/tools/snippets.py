@@ -8,27 +8,26 @@ from pydantic import Field
 
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
-from mcp_odoo.website_html import parse_inline_html, serialize_inner_html
 
 from ..api import (
-    _replace_contents,
-    _safe_inline_html_url,
-    _safe_web_url,
     apply_local_customize_options,
     edit_snippet_elements,
     find_repeatable_item,
     find_snippet,
     insert_snippet_element,
-    serialize_view,
     set_device_visibility,
+    set_link_classes,
     set_snippet_spacing,
     set_text_alignment,
     set_text_styles,
+    set_text_tags,
     snippet_descriptions,
     snippet_descriptions_from_element,
 )
 from . import context, customize
 from .context import PageId, PageUrl, SnippetOccurrence, WebsiteId
+
+TextTagName = Literal["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]
 
 TextStyleName = Literal[
     "default",
@@ -70,6 +69,26 @@ def list_snippets(
     }
 
 
+def _describe_structural_slots(region: str, website: int, database: str | None, start_index: int = 0) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    for slot in context._structural_slots_for_region(region):
+        try:
+            _, _, element, _ = context._load_structural_slot(slot, website, database)
+        except ValueError:
+            if slot.optional:
+                continue
+            raise
+        desc = snippet_descriptions_from_element(element)
+        desc["key"] = slot.key
+        if slot.label:
+            desc["name"] = slot.label
+        desc["region"] = region
+        desc["occurrence"] = 0
+        desc["page_index"] = start_index + len(blocks)
+        blocks.append(desc)
+    return blocks
+
+
 @tool_name("list_page_snippets")
 @odoo_versions("18.0")
 def list_page_snippets(
@@ -78,7 +97,7 @@ def list_page_snippets(
     website_id: WebsiteId = None,
     region: Annotated[
         Literal["page", "header", "footer", "mega_menu"],
-        Field(description="Region to inspect: regular page blocks (default), header CTA, footer blocks/copyright, or a mega menu."),
+        Field(description="Region to inspect: regular page blocks (default), header slots, footer blocks/slots, or a mega menu."),
     ] = "page",
     menu_id: Annotated[
         int | None,
@@ -89,17 +108,12 @@ def list_page_snippets(
     """List page or structural region blocks with semantic IDs and raw inline HTML text values."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
     if region == "header":
-        _, _, cta_section = context._header_cta_view(website, database)
-        desc = snippet_descriptions_from_element(cta_section)
-        desc["key"] = "o_header"
-        desc["region"] = "header"
-        desc["occurrence"] = 0
         return {
             "website_id": website,
             "page_id": page and page["id"],
             "page_url": url,
             "region": "header",
-            "snippets": [desc],
+            "snippets": _describe_structural_slots("header", website, database),
         }
     if region == "footer":
         _, _, footer_el = context._active_footer_view(website, database)
@@ -112,41 +126,7 @@ def list_page_snippets(
             desc["page_index"] = idx
             desc["region"] = "footer"
             blocks.append(desc)
-        try:
-            _, _, cp_span = context._copyright_view(website, database)
-            blocks.append(
-                {
-                    "key": "o_footer_copyright",
-                    "name": "Copyright",
-                    "occurrence": 0,
-                    "page_index": len(blocks),
-                    "region": "footer",
-                    "top_level": True,
-                    "text_fields": [
-                        {
-                            "id": "text_0",
-                            "dom_index": 0,
-                            "tag": "span",
-                            "value": serialize_inner_html(cp_span),
-                        }
-                    ],
-                    "links": [
-                        {
-                            "id": f"link_{i}",
-                            "dom_index": i,
-                            "label": "".join(a.itertext()).strip(),
-                            "value": a.get("href") or "",
-                            "item_id": None,
-                        }
-                        for i, a in enumerate(cp_span.xpath(".//a[@href]"))
-                    ],
-                    "images": [],
-                    "background_images": [],
-                    "repeatable_items": [],
-                }
-            )
-        except ValueError:
-            pass
+        blocks.extend(_describe_structural_slots("footer", website, database, start_index=len(blocks)))
         return {
             "website_id": website,
             "page_id": page and page["id"],
@@ -184,6 +164,56 @@ def list_page_snippets(
         "page_url": url,
         "snippets": snippet_descriptions(root),
     }
+
+
+def _apply_element_mutations(
+    catalog: Any,
+    target_el: Any,
+    *,
+    api: Any,
+    options: dict[str, Any] | None = None,
+    texts: dict[str, str] | None = None,
+    links: dict[str, str] | None = None,
+    link_classes: dict[str, str] | None = None,
+    images: dict[str, str] | None = None,
+    background_images: dict[str, str] | None = None,
+    duplicate_items: list[str] | None = None,
+    remove_items: list[str] | None = None,
+    device_visibility: str | None = None,
+    spacing: dict[str, int] | None = None,
+    text_align: dict[str, str] | None = None,
+    text_styles: dict[str, str] | None = None,
+    text_tags: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    applied_opts = apply_local_customize_options(catalog, target_el, options, api=api) if options else {}
+    applied_tags = set_text_tags(target_el, text_tags) if text_tags is not None else None
+    applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
+    applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
+    applied_lc = set_link_classes(target_el, link_classes) if link_classes is not None else None
+    result = edit_snippet_elements(
+        target_el,
+        texts,
+        links,
+        images,
+        duplicate_items,
+        remove_items,
+        background_images,
+    )
+    if applied_opts:
+        result["options"] = applied_opts
+    if device_visibility is not None:
+        result["device_visibility"] = set_device_visibility(target_el, device_visibility)
+    if spacing is not None:
+        result["spacing"] = set_snippet_spacing(target_el, spacing)
+    if applied_align is not None:
+        result["text_align"] = applied_align
+    if applied_styles is not None:
+        result["text_styles"] = applied_styles
+    if applied_tags is not None:
+        result["text_tags"] = applied_tags
+    if applied_lc is not None:
+        result["link_classes"] = applied_lc
+    return result
 
 
 def _validate_placement(
@@ -295,6 +325,14 @@ def insert_snippet(
         dict[str, TextStyleName] | None,
         Field(description="Optional text field IDs and Odoo/Bootstrap typography styles (default, display-1..4, h1..6, lead, small)."),
     ] = None,
+    text_tags: Annotated[
+        dict[str, TextTagName] | None,
+        Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote)."),
+    ] = None,
+    link_classes: Annotated[
+        dict[str, str] | None,
+        Field(description="Optional link field IDs and allowlisted Odoo/Bootstrap button or link utility classes."),
+    ] = None,
     database: Database = None,
 ) -> dict:
     """Insert an Odoo-rendered snippet at a semantic location and save it through protected APIs."""
@@ -343,31 +381,24 @@ def insert_snippet(
                 catalog,
                 target_item=target_item,
             )
-        if options:
-            applied_options = apply_local_customize_options(catalog, inserted, options, api=api)
-        else:
-            applied_options = {}
-        applied_align = set_text_alignment(inserted, text_align) if text_align is not None else None
-        applied_styles = set_text_styles(inserted, text_styles) if text_styles is not None else None
-        result = edit_snippet_elements(
+        result = _apply_element_mutations(
+            catalog,
             inserted,
-            texts,
-            links,
-            images,
-            duplicate_items,
-            remove_items,
-            background_images,
+            api=api,
+            options=options,
+            texts=texts,
+            links=links,
+            link_classes=link_classes,
+            images=images,
+            background_images=background_images,
+            duplicate_items=duplicate_items,
+            remove_items=remove_items,
+            device_visibility=device_visibility,
+            spacing=spacing,
+            text_align=text_align,
+            text_styles=text_styles,
+            text_tags=text_tags,
         )
-        if applied_options:
-            result["options"] = applied_options
-        if device_visibility is not None:
-            result["device_visibility"] = set_device_visibility(inserted, device_visibility)
-        if spacing is not None:
-            result["spacing"] = set_snippet_spacing(inserted, spacing)
-        if applied_align is not None:
-            result["text_align"] = applied_align
-        if applied_styles is not None:
-            result["text_styles"] = applied_styles
         if is_footer_insert:
             context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
             result.update({"snippet": "o_footer", "inserted_snippet": snippet, "occurrence": occurrence, "saved": True})
@@ -384,9 +415,9 @@ def edit_snippet(
         str,
         Field(
             description=(
-                "Technical key from list_page_snippets. Use o_header for the site header/CTA, "
-                "o_footer for footer blocks, o_footer_copyright for the copyright text, or "
-                "o_mega_menu_<id> for a mega-menu region."
+                "Technical key from list_page_snippets for a page snippet. "
+                "Use edit_header for header options/slots, edit_footer for footer options/blocks/copyright, "
+                "and edit_mega_menu for mega menus."
             ),
         ),
     ],
@@ -396,7 +427,7 @@ def edit_snippet(
     website_id: WebsiteId = None,
     item: Annotated[
         str | None,
-        Field(description="Optional repeatable item ID (e.g. item_0) within the selected snippet to target for edits and customize options."),
+        Field(description="Optional sub-element ID (item_N, col_N, image_N, or link_N) within the selected snippet to target for edits and customize options."),
     ] = None,
     options: Annotated[dict[str, Any] | None, Field(description="UI option IDs and values from list_customize_options.")] = None,
     texts: Annotated[
@@ -449,171 +480,58 @@ def edit_snippet(
         dict[str, TextStyleName] | None,
         Field(description="Optional text field IDs and Odoo/Bootstrap typography styles (default, display-1..4, h1..6, lead, small)."),
     ] = None,
+    text_tags: Annotated[
+        dict[str, TextTagName] | None,
+        Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote)."),
+    ] = None,
+    link_classes: Annotated[
+        dict[str, str] | None,
+        Field(description="Optional link field IDs and allowlisted Odoo/Bootstrap button or link utility classes."),
+    ] = None,
     database: Database = None,
 ) -> dict:
-    """Edit a page, header, footer, or mega-menu region through Odoo's protected APIs."""
+    """Edit a regular page snippet through Odoo's protected ir.ui.view.save API."""
+    slot = context.STRUCTURAL_VIEW_SLOTS.get(snippet)
+    if slot is not None:
+        if slot.region == "header":
+            raise ValueError(f"use edit_header to edit header region {snippet!r}")
+        raise ValueError(f"use edit_footer to edit footer region {snippet!r}")
+    if snippet == "o_footer":
+        raise ValueError("use edit_footer to edit footer blocks and options")
+    if snippet.startswith("o_mega_menu_"):
+        raise ValueError("use edit_mega_menu to edit mega menus")
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    structural = snippet in {"o_header", "o_footer", "o_footer_copyright"} or snippet.startswith("o_mega_menu_")
-    if page is None and not structural:
+    if page is None:
         raise ValueError("page_id or page_url is required")
     with context._editor_lock(website, url, database):
         api = context._website_api(database)
         catalog = api.render_snippet_catalog(website)
-        if snippet == "o_header":
-            if any((images, background_images, duplicate_items, remove_items, device_visibility, spacing, text_align, text_styles)):
-                raise ValueError("header content editing supports texts, links, and options only")
-            applied_opts = (
-                customize._apply_global_customize_options(api, catalog, options or {}, website, database)
-                if options
-                else {}
-            )
-            edited_texts: list[str] = []
-            if texts or links:
-                cta_view_id, _, cta_section = context._header_cta_view(website, database)
-                cta_res = edit_snippet_elements(cta_section, texts, links, None, None, None, None)
-                edited_texts = cta_res["texts"]
-                context._save_view_section(cta_view_id, cta_section, "//section", website, database)
-            result = {
-                "options": applied_opts,
-                "texts": edited_texts,
-                "saved": True,
-            }
-        elif snippet == "o_footer_copyright":
-            cp_view_id, _, cp_span = context._copyright_view(website, database)
-            edited_texts = []
-            if texts:
-                unknown = set(texts) - {"text_0"}
-                if unknown:
-                    raise ValueError(f"unknown text field(s): {sorted(unknown)}")
-                fragment = parse_inline_html(texts["text_0"], _safe_inline_html_url)
-                _replace_contents(cp_span, fragment)
-                edited_texts = ["text_0"]
-            if links:
-                a_nodes = cp_span.xpath(".//a[@href]")
-                for key, href in links.items():
-                    if not key.startswith("link_") or not key[5:].isdigit():
-                        raise ValueError(f"unknown link field {key!r}")
-                    idx = int(key[5:])
-                    if idx >= len(a_nodes):
-                        raise ValueError(f"unknown link field {key!r}")
-                    a_nodes[idx].set("href", _safe_web_url(href))
-            context._save_view_section(
-                cp_view_id,
-                cp_span,
-                "//span[contains(concat(' ', normalize-space(@class), ' '), ' o_footer_copyright_name ')]",
-                website,
-                database,
-            )
-            result = {"snippet": snippet, "occurrence": 0, "texts": edited_texts, "options": {}, "saved": True}
-        elif snippet == "o_footer":
-            footer_view_id, _, footer_el = context._active_footer_view(website, database)
-            blocks = context._footer_snippets(footer_el)
-            if occurrence < 0 or occurrence >= len(blocks):
-                raise ValueError(f"footer snippet occurrence {occurrence} was not found")
-            selected = blocks[occurrence]
-            target_el = find_repeatable_item(selected, item) if item else selected
-            applied_opts = apply_local_customize_options(catalog, target_el, options, api=api) if options else {}
-            applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
-            applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
-            result = edit_snippet_elements(
-                target_el,
-                texts,
-                links,
-                images,
-                duplicate_items,
-                remove_items,
-                background_images,
-            )
-            if applied_opts:
-                result["options"] = applied_opts
-            if device_visibility is not None:
-                result["device_visibility"] = set_device_visibility(target_el, device_visibility)
-            if spacing is not None:
-                result["spacing"] = set_snippet_spacing(target_el, spacing)
-            if applied_align is not None:
-                result["text_align"] = applied_align
-            if applied_styles is not None:
-                result["text_styles"] = applied_styles
-            context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
-            result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
-        elif snippet.startswith("o_mega_menu_"):
-            menu_id = context._mega_menu_id(snippet)
-            record = context._read_one("website.menu", menu_id, ["mega_menu_content", "mega_menu_classes"], database)
-            try:
-                selected = context._mega_menu_root(
-                    record.get("mega_menu_content") or "",
-                    record.get("mega_menu_classes") or "",
-                )
-            except Exception as exc:
-                raise ValueError(f"mega menu {menu_id} has invalid editable HTML") from exc
-            target_el = find_repeatable_item(selected, item) if item else selected
-            applied_opts = apply_local_customize_options(catalog, target_el, options, api=api) if options else {}
-            applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
-            applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
-            result = edit_snippet_elements(
-                target_el,
-                texts,
-                links,
-                images,
-                duplicate_items,
-                remove_items,
-                background_images,
-            )
-            if applied_opts:
-                result["options"] = applied_opts
-            if device_visibility is not None:
-                result["device_visibility"] = set_device_visibility(target_el, device_visibility)
-            if spacing is not None:
-                result["spacing"] = set_snippet_spacing(target_el, spacing)
-            if applied_align is not None:
-                result["text_align"] = applied_align
-            if applied_styles is not None:
-                result["text_styles"] = applied_styles
-            write_vals: dict[str, Any] = {
-                "mega_menu_content": "".join(serialize_view(child) for child in selected),
-            }
-            new_classes = context._mega_menu_classes_from_root(selected)
-            if new_classes != (record.get("mega_menu_classes") or ""):
-                write_vals["mega_menu_classes"] = new_classes
-            context._call(
-                "website.menu",
-                "write",
-                [[menu_id], write_vals],
-                {},
-                database,
-            )
-            result["saved"] = True
-        else:
-            view_id, root = context._page_view_arch(page, database)
-            selected = find_snippet(root, snippet, occurrence)
-            target_el = find_repeatable_item(selected, item) if item else selected
-            applied_opts = apply_local_customize_options(catalog, target_el, options, api=api) if options else {}
-            applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
-            applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
-            result = edit_snippet_elements(
-                target_el,
-                texts,
-                links,
-                images,
-                duplicate_items,
-                remove_items,
-                background_images,
-            )
-            if applied_opts:
-                result["options"] = applied_opts
-            if device_visibility is not None:
-                result["device_visibility"] = set_device_visibility(target_el, device_visibility)
-            if spacing is not None:
-                result["spacing"] = set_snippet_spacing(target_el, spacing)
-            if applied_align is not None:
-                result["text_align"] = applied_align
-            if applied_styles is not None:
-                result["text_styles"] = applied_styles
-            context._save_page_view(view_id, root, website, database)
-            result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
+        view_id, root = context._page_view_arch(page, database)
+        selected = find_snippet(root, snippet, occurrence)
+        target_el = find_repeatable_item(selected, item) if item else selected
+        result = _apply_element_mutations(
+            catalog,
+            target_el,
+            api=api,
+            options=options,
+            texts=texts,
+            links=links,
+            link_classes=link_classes,
+            images=images,
+            background_images=background_images,
+            duplicate_items=duplicate_items,
+            remove_items=remove_items,
+            device_visibility=device_visibility,
+            spacing=spacing,
+            text_align=text_align,
+            text_styles=text_styles,
+            text_tags=text_tags,
+        )
+        context._save_page_view(view_id, root, website, database)
+        result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
     return {
         "website_id": website,
-        "page_id": page and page["id"],
+        "page_id": page["id"],
         "page_url": url,
         **result,
     }
@@ -631,8 +549,8 @@ def remove_snippet(
 ) -> dict:
     """Remove a regular page or footer block through Odoo's editor save API."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    if snippet == "o_header" or snippet.startswith("o_mega_menu_"):
-        raise ValueError("header and mega-menu regions are structural; use website/menu tools")
+    if snippet in context.STRUCTURAL_VIEW_SLOTS or snippet.startswith("o_mega_menu_"):
+        raise ValueError("structural view slots and mega-menu regions cannot be removed with remove_snippet")
     if snippet != "o_footer" and page is None:
         raise ValueError("page_id or page_url is required")
     with context._editor_lock(website, url, database):

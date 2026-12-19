@@ -25,9 +25,11 @@ from .editing import (
     edit_snippet_elements,
     insert_snippet_element,
     set_device_visibility,
+    set_link_classes,
     set_snippet_spacing,
     set_text_alignment,
     set_text_styles,
+    set_text_tags,
 )
 
 __all__ = [
@@ -48,9 +50,11 @@ __all__ = [
     "parse_view_arch",
     "serialize_view",
     "set_device_visibility",
+    "set_link_classes",
     "set_snippet_spacing",
     "set_text_alignment",
     "set_text_styles",
+    "set_text_tags",
     "snippet_descriptions",
     "snippet_descriptions_from_element",
 ]

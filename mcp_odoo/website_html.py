@@ -25,9 +25,13 @@ _ALLOWED_SPACING_CLASSES = frozenset(
         "ms-1", "ms-2", "ms-3",
         "me-1", "me-2", "me-3",
         "mx-auto",
+        "p-0", "p-1", "p-2", "p-3", "p-4",
         "px-0", "px-2", "px-3", "px-4",
         "py-0", "py-1", "py-2", "py-3",
     }
+)
+_ALLOWED_GRAYSCALE_CLASSES = frozenset(
+    {f"{prefix}-{shade}" for prefix in ("text", "bg") for shade in range(100, 1000, 100)}
 )
 _ALLOWED_SPAN_CLASSES = frozenset(
     {
@@ -67,25 +71,48 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "fs-4",
         "fs-5",
         "fs-6",
+        "h1-fs",
+        "h2-fs",
+        "h3-fs",
+        "h4-fs",
+        "h5-fs",
+        "h6-fs",
+        "display-1-fs",
+        "display-2-fs",
+        "display-3-fs",
+        "display-4-fs",
+        "o_small-fs",
         "small",
         "lead",
+        "lh-1",
+        "lh-sm",
+        "lh-base",
+        "lh-lg",
+        "align-middle",
         "d-block",
         "d-inline-block",
         "rounded",
         "rounded-circle",
+        "rounded-pill",
         "shadow",
         "shadow-sm",
         "o_force_ltr",
+        "o_translate_inline",
     }
-) | _ALLOWED_SPACING_CLASSES
+) | _ALLOWED_SPACING_CLASSES | _ALLOWED_GRAYSCALE_CLASSES
 _ALLOWED_LINK_CLASSES = (
     frozenset(
         {
             "btn",
             "btn-primary",
             "btn-secondary",
+            "btn-fill-primary",
+            "btn-fill-secondary",
             "btn-outline-primary",
             "btn-outline-secondary",
+            "btn-outline-light",
+            "btn-outline-dark",
+            "btn-outline-custom",
             "btn-link",
             "btn-custom",
             "btn-sm",
@@ -97,6 +124,10 @@ _ALLOWED_LINK_CLASSES = (
             "border-0",
             "text-decoration-none",
             "text-reset",
+            "text-nowrap",
+            "stretched-link",
+            "nav-link",
+            "o_nav-link_secondary",
         }
     )
     | _ALLOWED_SPAN_CLASSES

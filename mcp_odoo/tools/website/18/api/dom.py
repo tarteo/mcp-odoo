@@ -39,6 +39,7 @@ _RESPONSIVE_SHOW_RE = re.compile(
 )
 _RESPONSIVE_HIDE_RE = re.compile(r"^d-(?:sm|md|lg|xl|xxl)-none$")
 _COL_CLASS_RE = re.compile(r"^col(?:-(?:sm|md|lg|xl|xxl))?(?:-\d+)?$")
+_COL_MOBILE_RE = re.compile(r"^col-\d+$")
 _COL_LG_RE = re.compile(r"^col-lg-\d+$")
 _OFFSET_LG_RE = re.compile(r"^offset-lg-\d+$")
 _CSS_COLOR_RE = re.compile(
@@ -294,6 +295,29 @@ def find_repeatable_item(snippet: etree._Element, item_id: str) -> etree._Elemen
         if item_id in col_map:
             return col_map[item_id]
         raise WebsiteApiError(f"unknown column item {item_id!r}")
+    if item_id.startswith("image_"):
+        images = [img for img in snippet.xpath("descendant-or-self::img") if not _hidden(img)]
+        img_map = {f"image_{idx}": el for idx, el in enumerate(images)}
+        if item_id in img_map:
+            return img_map[item_id]
+        raise WebsiteApiError(f"unknown image item {item_id!r}")
+    if item_id.startswith("link_"):
+        links = [a for a in snippet.xpath("descendant-or-self::a[@href]") if not _hidden(a)]
+        link_map = {f"link_{idx}": el for idx, el in enumerate(links)}
+        if item_id in link_map:
+            return link_map[item_id]
+        raise WebsiteApiError(f"unknown link item {item_id!r}")
+    if item_id.startswith("text_"):
+        description = snippet_descriptions_from_element(snippet)
+        text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
+        text_map = {
+            entry["id"]: text_nodes[entry["dom_index"]]
+            for entry in description["text_fields"]
+            if entry["dom_index"] < len(text_nodes)
+        }
+        if item_id in text_map:
+            return text_map[item_id]
+        raise WebsiteApiError(f"unknown text item {item_id!r}")
     items = _repeatable_elements(snippet)
     mapping = {f"item_{idx}": el for idx, (el, _) in enumerate(items)}
     if item_id not in mapping:

@@ -318,7 +318,7 @@ def list_customize_options(
     occurrence: SnippetOccurrence = 0,
     item: Annotated[
         str | None,
-        Field(description="Optional repeatable item ID (e.g. item_0) within the selected snippet to inspect item-level options."),
+        Field(description="Optional sub-element ID (item_N, col_N, image_N, or link_N) within the selected snippet to inspect item-level options."),
     ] = None,
     search: Annotated[str | None, Field(description="Filter option ID, label, or section.")] = None,
     page_id: PageId = None,
@@ -409,7 +409,7 @@ def apply_customize_options(
     occurrence: SnippetOccurrence = 0,
     item: Annotated[
         str | None,
-        Field(description="Optional repeatable item ID (e.g. item_0) within the selected snippet to apply item-level options."),
+        Field(description="Optional sub-element ID (item_N, col_N, image_N, or link_N) within the selected snippet to apply item-level options."),
     ] = None,
     page_id: PageId = None,
     page_url: PageUrl = None,

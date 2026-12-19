@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from lxml import etree
 
-from mcp_odoo.website_html import parse_inline_html
+from mcp_odoo.website_html import _ALLOWED_LINK_CLASSES, _filter_classes, parse_inline_html
 
 from .dom import (
     WebsiteApiError,
@@ -265,9 +265,18 @@ def edit_snippet_elements(
         raise WebsiteApiError(
             f"unknown background image field(s): {sorted(unknown_backgrounds)}"
         )
-    unknown_items = (set(duplicate_items or []) | set(remove_items or [])) - set(item_map)
-    if unknown_items:
-        raise WebsiteApiError(f"unknown repeatable item(s): {sorted(unknown_items)}")
+    removable_map: dict[str, etree._Element] = {
+        **item_map,
+        **text_elements,
+        **current_links,
+        **current_images,
+    }
+    unknown_dup = set(duplicate_items or []) - set(item_map)
+    if unknown_dup:
+        raise WebsiteApiError(f"unknown repeatable item(s): {sorted(unknown_dup)}")
+    unknown_rem = set(remove_items or []) - set(removable_map)
+    if unknown_rem:
+        raise WebsiteApiError(f"unknown repeatable item(s): {sorted(unknown_rem)}")
 
     for field_id, value in (texts or {}).items():
         fragment = parse_inline_html(value, _safe_inline_html_url)
@@ -298,9 +307,9 @@ def edit_snippet_elements(
         )
 
     for item_id in reversed(remove_items or []):
-        element = item_map[item_id]
+        element = removable_map[item_id]
         parent = element.getparent()
-        if parent is not None:
+        if parent is not None and element is not snippet:
             parent.remove(element)
     for item_id in sorted(
         duplicate_items or [], key=lambda value: item_map[value].getparent().index(item_map[value]), reverse=True
@@ -376,4 +385,73 @@ def set_text_styles(
         _set_classes(el, _ALL_TEXT_STYLE_CLASSES, False)
         _set_classes(el, _TEXT_STYLE_CLASSES[style_name], True)
         applied[field_id] = style_name
+    return applied
+
+
+_ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"})
+_STRUCTURAL_LINK_CLASSES = frozenset({"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"})
+
+
+def set_text_tags(
+    snippet: etree._Element,
+    text_tags: dict[str, str],
+) -> dict[str, str]:
+    """Change block-level HTML tags of semantic text fields (matching Odoo's block-format dropdown)."""
+    if not text_tags:
+        raise WebsiteApiError("text_tags must not be empty")
+    description = snippet_descriptions_from_element(snippet)
+    text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
+    text_elements = {
+        entry["id"]: text_nodes[entry["dom_index"]]
+        for entry in description["text_fields"]
+        if entry["dom_index"] < len(text_nodes)
+    }
+    unknown = set(text_tags) - set(text_elements)
+    if unknown:
+        raise WebsiteApiError(f"unknown text field(s) for text_tags: {sorted(unknown)}")
+    applied: dict[str, str] = {}
+    for field_id, tag_name in text_tags.items():
+        if tag_name not in _ALLOWED_BLOCK_TAGS:
+            raise WebsiteApiError(
+                f"invalid text tag {tag_name!r}; choose one of {sorted(_ALLOWED_BLOCK_TAGS)}"
+            )
+        el = text_elements[field_id]
+        if el.tag.casefold() not in _ALLOWED_BLOCK_TAGS:
+            raise WebsiteApiError(
+                f"text field {field_id!r} (<{el.tag}>) is not a block text element"
+            )
+        el.tag = tag_name
+        _set_classes(el, _ALL_TEXT_STYLE_CLASSES, False)
+        applied[field_id] = tag_name
+    return applied
+
+
+def set_link_classes(
+    snippet: etree._Element,
+    link_classes: dict[str, str],
+) -> dict[str, str]:
+    """Set allowlisted Odoo/Bootstrap button and link classes on semantic link fields."""
+    if not link_classes:
+        raise WebsiteApiError("link_classes must not be empty")
+    description = snippet_descriptions_from_element(snippet)
+    link_nodes = snippet.xpath("descendant-or-self::a[@href]")
+    link_elements = {
+        entry["id"]: link_nodes[entry["dom_index"]]
+        for entry in description["links"]
+        if entry["dom_index"] < len(link_nodes)
+    }
+    unknown = set(link_classes) - set(link_elements)
+    if unknown:
+        raise WebsiteApiError(f"unknown link field(s) for link_classes: {sorted(unknown)}")
+    applied: dict[str, str] = {}
+    for field_id, raw_classes in link_classes.items():
+        el = link_elements[field_id]
+        preserved = [t for t in str(el.get("class") or "").split() if t in _STRUCTURAL_LINK_CLASSES]
+        filtered = _filter_classes(raw_classes, _ALLOWED_LINK_CLASSES)
+        combined = list(dict.fromkeys([*preserved, *filtered]))
+        if combined:
+            el.set("class", " ".join(combined))
+        else:
+            el.attrib.pop("class", None)
+        applied[field_id] = " ".join(combined)
     return applied

@@ -4,7 +4,7 @@ All website designer operations use protected Odoo model/web APIs. Snippet
 edits call the same ``ir.ui.view.save`` contract as Odoo's website editor.
 """
 
-from . import context, customize, menus, pages, site, snippets, themes
+from . import context, customize, layout, menus, pages, site, snippets, themes
 from .context import _mega_menu_id, _save_page_view
 from .customize import (
     _apply_customize_data,
@@ -12,6 +12,7 @@ from .customize import (
     apply_customize_options,
     list_customize_options,
 )
+from .layout import edit_footer, edit_header, edit_mega_menu
 from .menus import add_menu, edit_menu, list_menus, move_menu, remove_menu
 from .pages import (
     create_page,
@@ -37,6 +38,9 @@ WEBSITE_18_TOOLS = (
     insert_snippet,
     edit_snippet,
     remove_snippet,
+    edit_header,
+    edit_footer,
+    edit_mega_menu,
     list_customize_options,
     apply_customize_options,
     edit_website,
@@ -64,11 +68,15 @@ __all__ = [
     "context",
     "create_page",
     "customize",
+    "edit_footer",
+    "edit_header",
+    "edit_mega_menu",
     "edit_menu",
     "edit_page",
     "edit_snippet",
     "edit_website",
     "insert_snippet",
+    "layout",
     "list_customize_options",
     "list_menus",
     "list_page_snippets",

@@ -1009,38 +1009,200 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
     def test_header_cta_and_footer_copyright_edits_use_ir_ui_view_save(self) -> None:
         cta_root = parse_view_arch(
             '<t><section class="s_text_block" data-snippet="s_text_block"><div class="container">'
-            '<a href="/contactus" class="btn btn-primary btn_cta">Contact Us</a></div></section></t>'
+            '<a href="/contactus" class="oe_unremovable btn btn-primary btn_cta">Contact Us</a></div></section></t>'
+        )
+        txt_root = parse_view_arch(
+            '<t><li><t t-else=""><div class="s_text_block">'
+            '<a href="tel:+1" class="nav-link o_nav-link_secondary">+1</a></div></t></li></t>'
         )
         cp_root = parse_view_arch(
             '<t><span class="o_footer_copyright_name me-2">Copyright © Company name</span></t>'
         )
+        views = {
+            "website.header_call_to_action": {"id": 77, "active": True, "arch": website_api.serialize_view(cta_root)},
+            "website.header_text_element": {"id": 78, "active": True, "arch": website_api.serialize_view(txt_root)},
+            "website.footer_copyright_company_name": {"id": 88, "active": True, "arch": website_api.serialize_view(cp_root)},
+        }
         api = MagicMock()
         api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
             patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
             patch(
-                "mcp_odoo.tools.website._website_18.context._header_cta_view",
-                return_value=(77, cta_root, cta_root.xpath(".//section")[0]),
-            ),
-            patch(
-                "mcp_odoo.tools.website._website_18.context._copyright_view",
-                return_value=(88, cp_root, cp_root.xpath(".//span")[0]),
+                "mcp_odoo.tools.website._website_18.context._find_website_view_by_key",
+                side_effect=lambda key, wid, db: views[key],
             ),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
         ):
-            website_18.edit_snippet(
-                "o_header", 0, texts={"text_0": "Lid worden"}, links={"link_0": "/join"}
+            website_18.edit_header(
+                texts={"text_0": "Join"},
+                links={"link_0": "/join"},
+                link_classes={"link_0": "btn btn-secondary"},
             )
-            website_18.edit_snippet(
-                "o_footer_copyright", 0, texts={"text_0": "Copyright © Example"}
+            website_18.edit_header(
+                slot="o_header_text",
+                texts={"text_0": "Donate"},
+                links={"link_0": "/donate"},
+                link_classes={"link_0": "btn btn-custom bg-o-color-1 text-o-color-4"},
             )
+            website_18.edit_footer(
+                slot="o_footer_copyright",
+                texts={"text_0": "Copyright © Example"},
+            )
+            with self.assertRaises(ValueError):
+                website_18.edit_snippet("o_header", 0, texts={"text_0": "Nope"})
+            with self.assertRaises(ValueError):
+                website_18.edit_snippet("o_footer", 0, texts={"text_0": "Nope"})
+            with self.assertRaises(ValueError):
+                website_18.edit_snippet("o_mega_menu_12", 0, texts={"text_0": "Nope"})
 
-        self.assertEqual(save_section.call_count, 2)
+        self.assertEqual(save_section.call_count, 3)
         self.assertEqual(save_section.call_args_list[0].args[0], 77)
         self.assertEqual(save_section.call_args_list[0].args[2], "//section")
-        self.assertEqual(save_section.call_args_list[1].args[0], 88)
-        self.assertIn("o_footer_copyright_name", save_section.call_args_list[1].args[2])
+        cta_el = save_section.call_args_list[0].args[1]
+        self.assertIn("btn-secondary", cta_el.xpath(".//a")[0].get("class"))
+        self.assertIn("oe_unremovable", cta_el.xpath(".//a")[0].get("class"))
+        self.assertEqual(save_section.call_args_list[1].args[0], 78)
+        self.assertEqual(save_section.call_args_list[1].args[2], "//t[@t-else]/div")
+        self.assertEqual(save_section.call_args_list[2].args[0], 88)
+        self.assertIn("o_footer_copyright_name", save_section.call_args_list[2].args[2])
+
+    def test_edit_footer_block_and_edit_mega_menu_persist_changes(self) -> None:
+        footer_root = parse_view_arch(
+            '<t><div id="footer"><section data-snippet="s_text_block"><div class="container">'
+            '<div class="row"><div class="col-lg-4"><h5>Links</h5><p>Hello</p></div></div>'
+            '</div></section></div></t>'
+        )
+        api = MagicMock()
+        api.render_snippet_catalog.return_value = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="sizing_x" data-selector="section .row > div"/>'
+            '</div></root>'
+        )
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._active_footer_view",
+                return_value=(91, footer_root, footer_root.xpath(".//div[@id='footer']")[0]),
+            ),
+            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+        ):
+            res = website_18.edit_footer(
+                occurrence=0,
+                item="col_0",
+                options={"column_width": "3", "mobile_column_width": "12"},
+                texts={"text_0": "Updated"},
+            )
+        self.assertTrue(res["saved"])
+        self.assertEqual(save_section.call_args.args[0], 91)
+        col_cls = footer_root.xpath(".//div[@id='footer']//div[contains(@class,'col-lg-3')]")[0].get("class")
+        self.assertIn("col-12", col_cls)
+
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={
+                    "mega_menu_content": '<section class="s_mega_menu"><h4>Title</h4><a href="#">Old</a></section>',
+                    "mega_menu_classes": "",
+                },
+            ),
+            patch("mcp_odoo.tools.website._website_18.context._call") as rpc_call,
+        ):
+            mm_res = website_18.edit_mega_menu(
+                menu_id=24,
+                texts={"text_0": "Community"},
+                links={"link_0": "/community"},
+            )
+        self.assertTrue(mm_res["saved"])
+        self.assertEqual(mm_res["menu_id"], 24)
+        written = rpc_call.call_args.args[2][1]["mega_menu_content"]
+        self.assertIn("Community", written)
+        self.assertIn("/community", written)
+
+    def test_text_tags_link_classes_image_targeting_and_multi_apply_to(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_demo"><div class="container"><div class="row">'
+            '<div class="col-6 col-lg-4"><h2 class="display-3-fs">Title</h2><p>Body</p>'
+            '<a href="/go" class="btn btn-primary">Go</a>'
+            '<img src="/a.png" class="img-fluid"/><img src="/b.png" class="img-fluid"/></div>'
+            '</div></div></section>'
+        )
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="ImageTools" data-selector="img">'
+            '<we-button-group string="Size" data-css-property="width">'
+            '<we-button data-select-style="50%">50%</we-button>'
+            '</we-button-group></div>'
+            '<div data-js="gallery" data-selector="section">'
+            '<we-range string="Spacing" data-select-class="o_spc-none|o_spc-small|o_spc-big"/>'
+            '<we-input string="Round Corners" data-apply-to="img" data-select-style="0" data-unit="px" data-css-property="border-radius"/>'
+            '</div>'
+            '<div data-js="sizing_x" data-selector="section .row > div"/>'
+            '</div></root>'
+        )
+        website_api.set_text_tags(snippet, {"text_0": "h3", "text_1": "blockquote"})
+        self.assertEqual(snippet.xpath(".//h3")[0].text, "Title")
+        self.assertNotIn("display-3-fs", snippet.xpath(".//h3")[0].get("class") or "")
+        self.assertEqual(snippet.xpath(".//blockquote")[0].text, "Body")
+
+        website_api.set_link_classes(snippet, {"link_0": "btn btn-outline-light text-600 evil-class"})
+        link_cls = snippet.xpath(".//a")[0].get("class")
+        self.assertIn("btn-outline-light", link_cls)
+        self.assertIn("text-600", link_cls)
+        self.assertNotIn("evil-class", link_cls)
+
+        img1 = website_api.find_repeatable_item(snippet, "image_1")
+        website_api.apply_local_customize_options(catalog, img1, {"size": "50%"})
+        self.assertIn("50% !important", img1.get("style"))
+
+        website_api.apply_local_customize_options(
+            catalog,
+            snippet,
+            {"spacing": "o_spc-small", "round-corners": "8"},
+        )
+        self.assertIn("o_spc-small", snippet.get("class"))
+        for img in snippet.xpath(".//img"):
+            self.assertIn("8px !important", img.get("style"))
+
+        col = website_api.find_repeatable_item(snippet, "col_0")
+        website_api.apply_local_customize_options(catalog, col, {"mobile_column_width": "auto"})
+        self.assertNotIn("col-6", col.get("class"))
+
+        website_api.edit_snippet_elements(snippet, None, None, None, None, ["text_1"], None)
+        self.assertEqual(snippet.xpath(".//blockquote"), [])
+
+    def test_qweb_option_t_foreach_range_and_page_record_single_website_cow(self) -> None:
+        config = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "username": "editor",
+                "api_key": "secret",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        )
+        api = website_api.WebsiteApi(config.instance, "main", MagicMock())
+        arch = parse_view_arch(
+            '<t><t t-foreach="range(2, 5)" t-as="i">'
+            '<we-input t-attf-data-variable="h#{i}-font-size" t-attf-string="Heading #{i}"/>'
+            '</t></t>'
+        )
+        api._expand_option_t_calls(arch)
+        vars_found = [el.get("data-variable") for el in arch.xpath(".//we-input")]
+        self.assertEqual(vars_found, ["h2-font-size", "h3-font-size", "h4-font-size"])
+
+        cow_records = [
+            {"id": 4, "url": "/", "website_id": [1, "Site A"]},
+            {"id": 2, "url": "/", "website_id": False},
+        ]
+        with patch("mcp_odoo.tools.website._website_18.context._call", return_value=cow_records):
+            chosen = website_18.context._page_record(None, "/", None, None)
+        self.assertEqual(chosen["id"], 4)
 
     def test_image_snippet_on_built_metadata_replaces_placeholder_with_img(self) -> None:
         config = parse_config(
