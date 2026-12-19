@@ -18,6 +18,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io/) server for wo
 - **Manage records** — search with Odoo domains and perform standard CRUD operations.
 - **Tool whitelist** — expose only the configured tools, including selected model methods from shared registry files, with three safe discovery/configuration tools always available.
 - **Version-aware tools** — select the implementation matching the configured Odoo version while keeping a stable MCP tool name.
+- **Website designer tools** — manage pages, menus, themes, snippets, content, and snippet customization. Browser-backed tools drive Odoo's real website editor instead of accepting raw view XML/HTML.
 
 ## Configuration reference
 
@@ -36,11 +37,12 @@ Set `MCP_ODOO_RC` to the full path of a different config file. A configured data
 - `database` *(optional)* — default Odoo database name. If omitted, provide a `database` argument on every database operation and use a database-qualified resource URI. A per-request database overrides this default.
 - `username` *(required)* — Odoo user account.
 - `api_key` *(required)* — API key for that Odoo user. Treat it as a secret.
+- `web_password` *(optional; required for browser-backed website editor tools)* — interactive password for the same Odoo user. Odoo API keys cannot create a browser login session. Treat it as a secret and never use it through generic record tools.
 - `version` *(required)* — Odoo version: `18.0`, `19.0`, or `20.0`.
 
 **Tool access**
 
-- `whitelist` *(required)* — list of tools to expose. It may be empty. Available built-in names are `read_messages`, `post_message`, `schedule_activity`, `archive_records`, `search_records`, `read_record`, `create_record`, `update_record`, `delete_record`, and `exec`. It may also contain a registered Odoo method key such as `sale.order.action_confirm`.
+- `whitelist` *(required)* — list of tools to expose. It may be empty. Available cross-version built-in names are `read_messages`, `post_message`, `schedule_activity`, `archive_records`, `search_records`, `read_record`, `create_record`, `update_record`, `delete_record`, and `exec`. It may also contain a registered Odoo method key such as `sale.order.action_confirm`.
 - `registry` *(optional)* — list of method registry YAML file paths. If omitted, the bundled `registry/<version>.yaml` is used. If supplied, the listed files are merged and replace that default; include the bundled file if you want its methods too. Relative paths are resolved beside the config file first, then from the application root. Absolute paths are supported for mounted registry files.
 - `config_info`, `list_models`, and `get_model_fields` are always available and do not need to be listed.
 - Resource reads are allowed only when their corresponding `read_messages`, `search_records`, or `read_record` tool is whitelisted.
@@ -49,7 +51,7 @@ Set `MCP_ODOO_RC` to the full path of a different config file. A configured data
 
 - `log_level` *(optional, default `info`)* — `debug`, `info`, `warning`, or `error`.
 
-Use a dedicated Odoo user with only the access rights the MCP server needs. Keep `config.yaml` private and out of version control; never put API keys in client registration files or logs.
+Use a dedicated Odoo user with only the access rights the MCP server needs. Keep `config.yaml` private and out of version control; never put API keys or `web_password` in client registration files or logs. `config_info` deliberately omits both credentials.
 
 ## Example `config.yaml`
 
@@ -59,6 +61,8 @@ url: https://company-a.odoo.example.com
 database: company_a_db
 username: mcp-company-a@example.com
 api_key: "replace-with-company-a-api-key"
+# Needed only when enabling browser-backed website editor tools.
+web_password: "replace-with-interactive-login-password"
 version: "18.0"
 
 registry:
@@ -147,6 +151,31 @@ def website_add_snippet_19_20(...):
 
 Decorator order does not matter. Without `@tool_name`, the Python function name is the MCP tool name. Add new decorated tool modules to `BUILTIN_TOOLS` in `mcp_odoo/tools/builtins.py`; their names then participate in whitelist validation automatically. Defining overlapping implementations of the same exposed name for the same Odoo version is rejected during registration. Version-specific tools still follow the configured whitelist and Odoo access controls.
 
+## Website designer
+
+Enable only the website tools needed for the MCP client. Snippet and customization tools are available only for a connection with `version: "18.0"`.
+
+- `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
+- `list_customize_options` and `apply_customize_options`
+- `list_menus`, `add_menu`, `edit_menu`, `move_menu`, and `remove_menu`
+- `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, and `optimize_seo`
+- `list_theme_options`, `set_theme_options`, and `switch_theme`
+
+Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, media and link dialogs, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs, while existing snippets are addressed by technical snippet key and zero-based occurrence on the page.
+
+For a typical edit:
+
+1. `list_pages` to obtain `page_id` and `page_url`.
+2. `list_snippets` to select a snippet key; grouped snippets such as `s_instagram_page` and `s_company_team_detail` include their group.
+3. `list_customize_options` for the snippet's live Odoo UI options.
+4. `insert_snippet`; use `before`, `after`, or `inside` with `target_snippet` for a semantic placement. Odoo exposes only legal `data-drop-near` / `data-drop-in` zones and rejects illegal placement.
+5. `list_page_snippets` to discover text, link, image, and repeatable-item IDs.
+6. `edit_snippet` to change those fields or use Odoo's duplicate/remove controls for repeated entries.
+
+Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon.
+
+The browser tools require `web_password` and an internal Odoo user with website editor/designer rights. They create a fresh isolated browser context for each operation. To select a particular Chromium binary, set `MCP_ODOO_BROWSER_EXECUTABLE` to its absolute path; otherwise the installed Playwright Chromium or a system `chromium`/`google-chrome` is used. Odoo 2FA-dependent interactive login is not automated; use a suitable dedicated editor account with the required restrictions in place.
+
 ## Run locally
 
 Create a virtual environment and install the dependencies:
@@ -154,7 +183,10 @@ Create a virtual environment and install the dependencies:
 ```sh
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+.venv/bin/playwright install chromium
 ```
+
+If Chromium's system dependencies are missing, use `.venv/bin/playwright install --with-deps chromium`. The Docker image installs Chromium and its dependencies during its build.
 
 With `config.yaml` at the default path, start the stdio server with:
 
@@ -226,7 +258,7 @@ Replace `/home/<you>` with the absolute path to your home directory; `~` is not 
 The server exposes a standard MCP surface.
 
 - **tools/** — high-level actions:
-  - `config_info` — show the config file path, connection details, and whitelist; never return the API key.
+  - `config_info` — show the config file path, connection details, and whitelist; never return the API key or `web_password`.
   - `list_models` — search models by technical name or label (`search`, case-insensitive substring). `limit` defaults to 50 and is capped at 200; `database` optionally selects the target database.
   - `get_model_fields` — inspect a model's fields and metadata, filtered by `search` on field name or label. `limit` defaults to 50 and is capped at 200; `database` optionally selects the target database.
   - `read_messages` — read chatter messages (newest first) of a record on a `mail.thread` model. `limit` defaults to 20 and is capped at 100; `offset` defaults to 0.
@@ -239,6 +271,7 @@ The server exposes a standard MCP surface.
   - `update_record` — update a record by model and record ID using a field/value mapping.
   - `delete_record` — delete a record by model and record ID. Deletion is permanent in Odoo.
   - `exec` — invoke a method by model and method name, with optional record `ids` and named `params`. For example, `exec("sale.order", "action_confirm", ids=[42])` calls the method on that order. Odoo 20's JSON-2 API accepts named method parameters; supply them in `params` rather than as positional arguments. This tool is available only when `exec` is in the whitelist and may cause arbitrary business side effects.
+  - **Website tools** — `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, and `switch_theme`. Browser-backed snippet/customization tools require `web_password`; model-backed menu/page/theme mutation tools still use the configured RPC account.
   - Registry methods — one typed tool per whitelisted `model.method` entry, named `odoo_<model>_<method>` with dots replaced by underscores. Their descriptions and input schemas come from the versioned core registry and any additional registry files listed in `registry`.
 
 - **resources/** — read-only record views:

@@ -14,3 +14,4 @@
 - This is a local MCP Odoo server.
 - Keep Odoo credentials out of version control.
 - Whenever the specification changes, update the README.md accordingly.
+- Use the Odoo source in `odoo/18.0`, `odoo/17.0`, `odoo/16.0` for reference when implementing features or debugging issues.

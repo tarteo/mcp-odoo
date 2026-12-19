@@ -33,6 +33,7 @@ class InstanceConfig:
     username: str
     api_key: str
     version: str
+    web_password: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +104,7 @@ def parse_config(data: object, path: Path | None = None) -> Config:
         username=_required_string(root, "username", "config"),
         api_key=_required_string(root, "api_key", "config"),
         version=version,
+        web_password=_optional_string(root, "web_password", "config"),
     )
 
     config_file = path or config_path()
