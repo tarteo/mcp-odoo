@@ -19,6 +19,7 @@ from .dom import (
     snippet_descriptions_from_element,
 )
 from .editing import (
+    _insert_child_at,
     _replace_contents,
     _safe_inline_html_url,
     _safe_web_url,

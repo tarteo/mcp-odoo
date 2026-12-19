@@ -16,8 +16,11 @@ from ..api import (
     customize_option_definitions,
     parse_view_arch,
 )
+from ..api.customize import _apply_single_local_option, _match_option_element, _match_option_elements
 from . import context
-from .context import PageId, PageUrl, SnippetOccurrence, WebsiteId
+from .context import ItemParam, PageId, PageUrl, SnippetOccurrence, WebsiteId
+
+_REGION_TAGS = {"o_header": "header", "o_footer": "footer"}
 
 
 def _scss_literal(
@@ -285,44 +288,100 @@ def _apply_global_customize_options(
     return applied
 
 
-def _apply_footer_global_options(
+def _live_region_local_options(
+    catalog: Any,
+    live_region: Any,
+    exclude_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Discover local DOM customize options targeting branded views inside a rendered region."""
+    results: list[dict[str, Any]] = []
+    for opt in customize_option_definitions(catalog, live_region, direct_only=True):
+        if opt["id"] in exclude_ids:
+            continue
+        target = _match_option_element(
+            catalog,
+            live_region,
+            opt["selector"],
+            opt.get("exclude"),
+            opt.get("target"),
+            opt.get("apply_to"),
+            direct_only=True,
+        )
+        if target is None or context._nearest_branded_ancestor(target) is None:
+            continue
+        results.append(opt)
+    return results
+
+
+def _apply_region_customize_options(
+    region: str,
     api: WebsiteApi,
     catalog: Any,
     options: dict[str, Any],
     website: int,
     database: str | None,
+    page_url: str = "/",
 ) -> dict[str, Any]:
-    scrolltop_ids = {
-        opt["id"]
-        for opt in customize_option_definitions(catalog)
-        if opt.get("apply_to") == "#o_footer_scrolltop_wrapper"
-    }
-    scrolltop_opts = {k: v for k, v in options.items() if k in scrolltop_ids}
-    global_opts = {k: v for k, v in options.items() if k not in scrolltop_ids}
+    """Apply global and live-discovered local customize options for a structural region (header/footer)."""
+    global_defs = _global_customize_definitions(catalog)
+    global_keys = {d["id"] for d in global_defs} | {str(d["label"]).strip().casefold() for d in global_defs}
+    global_opts: dict[str, Any] = {}
+    local_opts: dict[str, Any] = {}
+    for key, value in options.items():
+        if key in global_keys or key.strip().casefold() in global_keys:
+            global_opts[key] = value
+        else:
+            local_opts[key] = value
+
     applied = (
         _apply_global_customize_options(api, catalog, global_opts, website, database)
         if global_opts
         else {}
     )
-    if scrolltop_opts:
-        st_view = context._find_website_view_by_key("website.option_footer_scrolltop", website, database)
-        st_root = parse_view_arch(st_view["arch"])
-        st_matches = st_root.xpath('.//div[@id="o_footer_scrolltop_wrapper"]')
-        if not st_matches:
-            raise ValueError("footer scrolltop view has no #o_footer_scrolltop_wrapper")
-        st_wrap = st_matches[0]
-        footer_shell = parse_view_arch("<root><div id='wrapwrap'><footer></footer></div></root>")
-        footer_shell.xpath(".//footer")[0].append(st_wrap)
-        applied.update(
-            apply_local_customize_options(catalog, footer_shell.xpath(".//footer")[0], scrolltop_opts, api=api)
+    if not local_opts:
+        return applied
+
+    live_region = context._rendered_region_element(region, website, database, page_url=page_url)
+    if live_region is None:
+        raise ValueError(f"rendered <{region}> region was not found")
+    local_defs = _live_region_local_options(catalog, live_region, set())
+    for opt_id, opt_val in local_opts.items():
+        definition = _find_customize_definition(local_defs, opt_id)
+        target = _match_option_element(
+            catalog,
+            live_region,
+            definition["selector"],
+            definition.get("exclude"),
+            definition.get("target"),
+            definition.get("apply_to"),
+            direct_only=True,
         )
-        context._save_view_section(
-            int(st_view["id"]),
-            st_wrap,
-            "//div[@id='o_footer_scrolltop_wrapper']",
-            website,
-            database,
+        branded = context._nearest_branded_ancestor(target) if target is not None else None
+        if branded is None:
+            raise ValueError(f"option {opt_id!r} did not resolve to an editable view inside <{region}>")
+        view_id, xpath = branded
+        view = context._read_one("ir.ui.view", view_id, ["arch"], database)
+        arch_root = parse_view_arch(view["arch"])
+        matches = arch_root.xpath(xpath)
+        if not matches:
+            raise ValueError(f"view {view_id} no longer matches xpath {xpath!r}")
+        arch_el = matches[0]
+        shell = parse_view_arch(f"<root><div id='wrapwrap'><{region}/></div></root>")
+        region_shell = shell.xpath(f".//{region}")[0]
+        region_shell.append(arch_el)
+        targets = _match_option_elements(
+            catalog,
+            region_shell,
+            definition["selector"],
+            definition.get("exclude"),
+            definition.get("target"),
+            definition.get("apply_to"),
+            direct_only=True,
+        ) or [arch_el]
+        applied[definition["id"]] = _apply_single_local_option(
+            targets, definition, opt_id, opt_val, api
         )
+        context._save_view_section(view_id, arch_el, xpath, website, database)
     return applied
 
 
@@ -339,10 +398,7 @@ def list_customize_options(
         ),
     ] = None,
     occurrence: SnippetOccurrence = 0,
-    item: Annotated[
-        str | None,
-        Field(description="Optional sub-element ID (item_N, col_N, image_N, or link_N) within the selected snippet to inspect item-level options."),
-    ] = None,
+    item: ItemParam = None,
     search: Annotated[str | None, Field(description="Filter option ID, label, or section.")] = None,
     page_id: PageId = None,
     page_url: PageUrl = None,
@@ -352,17 +408,18 @@ def list_customize_options(
     """List Odoo editor option definitions from the rendered protected snippet API."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
     catalog = context._website_api(database).render_snippet_catalog(website)
-    if snippet is None or snippet == "o_header" or (snippet == "o_footer" and item is None):
+    region = _REGION_TAGS.get(snippet or "")
+    if snippet is None or (region is not None and item is None):
         options = _global_customize_definitions(catalog)
-        if snippet == "o_header":
-            options = [opt for opt in options if "header" in str(opt.get("selector", ""))]
-        elif snippet == "o_footer":
-            options = [opt for opt in options if "footer" in str(opt.get("selector", ""))]
-            options.extend(
-                opt
-                for opt in customize_option_definitions(catalog)
-                if opt.get("apply_to") == "#o_footer_scrolltop_wrapper"
-            )
+        if region is not None:
+            options = [opt for opt in options if region in str(opt.get("selector", ""))]
+            try:
+                live_region = context._rendered_region_element(region, website, database, page_url=url)
+            except Exception:
+                live_region = None
+            if live_region is not None:
+                existing_ids = {opt["id"] for opt in options}
+                options.extend(_live_region_local_options(catalog, live_region, existing_ids))
     else:
         target_el, _ = context._open_editable_target(snippet, occurrence, item, page, website, database)
         options = customize_option_definitions(catalog, target_el)
@@ -408,10 +465,7 @@ def apply_customize_options(
         ),
     ] = None,
     occurrence: SnippetOccurrence = 0,
-    item: Annotated[
-        str | None,
-        Field(description="Optional sub-element ID (item_N, col_N, image_N, or link_N) within the selected snippet to apply item-level options."),
-    ] = None,
+    item: ItemParam = None,
     page_id: PageId = None,
     page_url: PageUrl = None,
     website_id: WebsiteId = None,
@@ -423,11 +477,14 @@ def apply_customize_options(
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
     api = context._website_api(database)
     catalog = api.render_snippet_catalog(website)
+    region = _REGION_TAGS.get(snippet or "")
     with context._editor_lock(website, url, database):
-        if snippet is None or snippet == "o_header":
+        if snippet is None:
             applied = _apply_global_customize_options(api, catalog, options, website, database)
-        elif snippet == "o_footer" and item is None:
-            applied = _apply_footer_global_options(api, catalog, options, website, database)
+        elif region is not None and item is None:
+            applied = _apply_region_customize_options(
+                region, api, catalog, options, website, database, page_url=url
+            )
         else:
             target_el, save_target = context._open_editable_target(
                 snippet, occurrence, item, page, website, database

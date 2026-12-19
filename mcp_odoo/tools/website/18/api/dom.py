@@ -33,7 +33,6 @@ _TEXT_TAGS = {
     "button",
     "a",
 }
-_HIDDEN_CLASSES = {"d-none", "o_snippet_invisible", "o_snippet_mobile_invisible"}
 _RESPONSIVE_SHOW_RE = re.compile(
     r"^d-(?:sm|md|lg|xl|xxl)-(?:block|flex|inline|inline-block|inline-flex|grid|table|table-row|table-cell)$"
 )
@@ -288,38 +287,51 @@ def _repeatable_elements(snippet: etree._Element) -> list[tuple[etree._Element, 
     return items
 
 
+def _text_element_map(snippet: etree._Element) -> dict[str, etree._Element]:
+    description = snippet_descriptions_from_element(snippet)
+    text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
+    return {
+        entry["id"]: text_nodes[entry["dom_index"]]
+        for entry in description["text_fields"]
+        if entry["dom_index"] < len(text_nodes)
+    }
+
+
+def _link_element_map(snippet: etree._Element) -> dict[str, etree._Element]:
+    links = [a for a in snippet.xpath("descendant-or-self::a[@href]") if not _hidden(a)]
+    return {f"link_{idx}": el for idx, el in enumerate(links)}
+
+
+def _image_element_map(snippet: etree._Element) -> dict[str, etree._Element]:
+    images = [img for img in snippet.xpath("descendant-or-self::img") if not _hidden(img)]
+    return {f"image_{idx}": el for idx, el in enumerate(images)}
+
+
+def _background_image_map(snippet: etree._Element) -> dict[str, etree._Element]:
+    return {f"background_image_{idx}": el for idx, el in enumerate(_background_image_nodes(snippet))}
+
+
+def _repeatable_item_map(snippet: etree._Element) -> dict[str, etree._Element]:
+    return {f"item_{idx}": el for idx, (el, _) in enumerate(_repeatable_elements(snippet))}
+
+
 def find_repeatable_item(snippet: etree._Element, item_id: str) -> etree._Element:
     if item_id.startswith("col_"):
-        cols = _column_elements(snippet)
-        col_map = {f"col_{idx}": el for idx, el in enumerate(cols)}
+        col_map = {f"col_{idx}": el for idx, el in enumerate(_column_elements(snippet))}
         if item_id in col_map:
             return col_map[item_id]
         raise WebsiteApiError(f"unknown column item {item_id!r}")
-    if item_id.startswith("image_"):
-        images = [img for img in snippet.xpath("descendant-or-self::img") if not _hidden(img)]
-        img_map = {f"image_{idx}": el for idx, el in enumerate(images)}
-        if item_id in img_map:
-            return img_map[item_id]
-        raise WebsiteApiError(f"unknown image item {item_id!r}")
-    if item_id.startswith("link_"):
-        links = [a for a in snippet.xpath("descendant-or-self::a[@href]") if not _hidden(a)]
-        link_map = {f"link_{idx}": el for idx, el in enumerate(links)}
-        if item_id in link_map:
-            return link_map[item_id]
-        raise WebsiteApiError(f"unknown link item {item_id!r}")
-    if item_id.startswith("text_"):
-        description = snippet_descriptions_from_element(snippet)
-        text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
-        text_map = {
-            entry["id"]: text_nodes[entry["dom_index"]]
-            for entry in description["text_fields"]
-            if entry["dom_index"] < len(text_nodes)
-        }
-        if item_id in text_map:
-            return text_map[item_id]
-        raise WebsiteApiError(f"unknown text item {item_id!r}")
-    items = _repeatable_elements(snippet)
-    mapping = {f"item_{idx}": el for idx, (el, _) in enumerate(items)}
+    for prefix, label, resolver in (
+        ("image_", "image", _image_element_map),
+        ("link_", "link", _link_element_map),
+        ("text_", "text", _text_element_map),
+    ):
+        if item_id.startswith(prefix):
+            mapping = resolver(snippet)
+            if item_id in mapping:
+                return mapping[item_id]
+            raise WebsiteApiError(f"unknown {label} item {item_id!r}")
+    mapping = _repeatable_item_map(snippet)
     if item_id not in mapping:
         raise WebsiteApiError(f"unknown repeatable item {item_id!r}")
     return mapping[item_id]

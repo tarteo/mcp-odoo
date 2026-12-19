@@ -17,37 +17,34 @@ from .dom import (
     _TEXT_ALIGN_CLASSES,
     _TEXT_STYLE_CLASSES,
     _apply_background_image,
-    _background_image_nodes,
+    _background_image_map,
     _classes,
-    _is_text_node,
-    _repeatable_elements,
+    _image_element_map,
+    _link_element_map,
+    _repeatable_item_map,
     _selector_matches,
     _set_classes,
     _set_style,
     _style_value,
+    _text_element_map,
     _validate_bg_image_url,
     find_repeatable_item,
     find_snippet,
     page_wrap,
-    snippet_descriptions_from_element,
 )
 
-_ICON_IMAGE_PRESERVED_CLASSES = frozenset(
-    {
-        "me-1",
-        "me-2",
-        "me-3",
-        "ms-1",
-        "ms-2",
-        "ms-3",
-        "mx-auto",
-        "d-block",
-        "rounded",
-        "rounded-circle",
-        "shadow",
-        "shadow-sm",
-    }
-)
+
+def _insert_child_at(container: etree._Element, source: etree._Element, position: int | None) -> None:
+    if position is None:
+        container.append(source)
+        return
+    el_children = [c for c in container if isinstance(c.tag, str)]
+    if position < 0 or position > len(el_children):
+        raise WebsiteApiError(f"position must be between 0 and {len(el_children)}")
+    if position == len(el_children):
+        container.append(source)
+    else:
+        container.insert(container.index(el_children[position]), source)
 
 
 def set_device_visibility(element: etree._Element, visibility: str) -> str:
@@ -156,16 +153,7 @@ def insert_snippet_element(
                 raise WebsiteApiError(
                     f"Odoo does not expose a legal inside insertion zone for {target_snippet!r}"
                 )
-            if position is not None:
-                el_children = [c for c in target if isinstance(c.tag, str)]
-                if position < 0 or position > len(el_children):
-                    raise WebsiteApiError(f"position must be between 0 and {len(el_children)}")
-                if position == len(el_children):
-                    target.append(source)
-                else:
-                    target.insert(target.index(el_children[position]), source)
-            else:
-                target.append(source)
+            _insert_child_at(target, source, position)
         else:
             raise WebsiteApiError(f"unknown placement {placement!r}")
     matches = wrap.xpath('.//*[@data-snippet=$snippet]', snippet=snippet)
@@ -211,33 +199,11 @@ def edit_snippet_elements(
     remove_items: list[str] | None,
     background_images: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    description = snippet_descriptions_from_element(snippet)
-    text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
-    text_elements = {
-        entry["id"]: text_nodes[entry["dom_index"]]
-        for entry in description["text_fields"]
-        if entry["dom_index"] < len(text_nodes)
-    }
-    link_nodes = snippet.xpath("descendant-or-self::a[@href]")
-    current_links = {
-        entry["id"]: link_nodes[entry["dom_index"]]
-        for entry in description["links"]
-        if entry["dom_index"] < len(link_nodes)
-    }
-    image_nodes = snippet.xpath("descendant-or-self::img")
-    current_images = {
-        entry["id"]: image_nodes[entry["dom_index"]]
-        for entry in description["images"]
-        if entry["dom_index"] < len(image_nodes)
-    }
-    background_nodes = _background_image_nodes(snippet)
-    current_background_images = {
-        entry["id"]: background_nodes[entry["dom_index"]]
-        for entry in description["background_images"]
-        if entry["dom_index"] < len(background_nodes)
-    }
-    repeatable_pairs = _repeatable_elements(snippet)
-    item_map = {f"item_{idx}": el for idx, (el, _) in enumerate(repeatable_pairs)}
+    text_elements = _text_element_map(snippet)
+    current_links = _link_element_map(snippet)
+    current_images = _image_element_map(snippet)
+    current_background_images = _background_image_map(snippet)
+    item_map = _repeatable_item_map(snippet)
 
     unknown_text = set(texts or {}) - set(text_elements)
     if unknown_text:
@@ -328,13 +294,7 @@ def set_text_alignment(
     """Set Bootstrap text alignment classes on semantic text fields of a snippet."""
     if not text_align:
         raise WebsiteApiError("text_align must not be empty")
-    description = snippet_descriptions_from_element(snippet)
-    text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
-    text_elements = {
-        entry["id"]: text_nodes[entry["dom_index"]]
-        for entry in description["text_fields"]
-        if entry["dom_index"] < len(text_nodes)
-    }
+    text_elements = _text_element_map(snippet)
     unknown = set(text_align) - set(text_elements)
     if unknown:
         raise WebsiteApiError(f"unknown text field(s) for text_align: {sorted(unknown)}")
@@ -360,13 +320,7 @@ def set_text_styles(
     """Set Odoo/Bootstrap typography utility classes on semantic text fields."""
     if not text_styles:
         raise WebsiteApiError("text_styles must not be empty")
-    description = snippet_descriptions_from_element(snippet)
-    text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
-    text_elements = {
-        entry["id"]: text_nodes[entry["dom_index"]]
-        for entry in description["text_fields"]
-        if entry["dom_index"] < len(text_nodes)
-    }
+    text_elements = _text_element_map(snippet)
     unknown = set(text_styles) - set(text_elements)
     if unknown:
         raise WebsiteApiError(f"unknown text field(s) for text_styles: {sorted(unknown)}")
@@ -394,13 +348,7 @@ def set_text_tags(
     """Change block-level HTML tags of semantic text fields (matching Odoo's block-format dropdown)."""
     if not text_tags:
         raise WebsiteApiError("text_tags must not be empty")
-    description = snippet_descriptions_from_element(snippet)
-    text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
-    text_elements = {
-        entry["id"]: text_nodes[entry["dom_index"]]
-        for entry in description["text_fields"]
-        if entry["dom_index"] < len(text_nodes)
-    }
+    text_elements = _text_element_map(snippet)
     unknown = set(text_tags) - set(text_elements)
     if unknown:
         raise WebsiteApiError(f"unknown text field(s) for text_tags: {sorted(unknown)}")
@@ -428,13 +376,7 @@ def set_link_classes(
     """Set allowlisted Odoo/Bootstrap button and link classes on semantic link fields."""
     if not link_classes:
         raise WebsiteApiError("link_classes must not be empty")
-    description = snippet_descriptions_from_element(snippet)
-    link_nodes = snippet.xpath("descendant-or-self::a[@href]")
-    link_elements = {
-        entry["id"]: link_nodes[entry["dom_index"]]
-        for entry in description["links"]
-        if entry["dom_index"] < len(link_nodes)
-    }
+    link_elements = _link_element_map(snippet)
     unknown = set(link_classes) - set(link_elements)
     if unknown:
         raise WebsiteApiError(f"unknown link field(s) for link_classes: {sorted(unknown)}")

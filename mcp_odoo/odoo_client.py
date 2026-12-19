@@ -14,7 +14,6 @@ from odooly.service import Json2 as OdoolyJson2
 from .config import InstanceConfig
 
 LOGGER = logging.getLogger(__name__)
-RPC_TIMEOUT = 30
 
 _CLIENT_CACHE: dict[tuple[Any, ...], odooly.Client] = {}
 _CLIENT_CACHE_LOCK = threading.Lock()
@@ -163,25 +162,22 @@ class OdooClient:
             return result[0]
         return result
 
-    def call(
+    def _execute_with_retry(
         self,
+        resolved_db: str,
+        client: odooly.Client,
         model: str,
         method: str,
-        args: list | None = None,
-        kwargs: dict | None = None,
-        database: str | None = None,
+        args: list[Any],
+        kwargs: dict[str, Any],
     ) -> object:
-        resolved_db = _resolve_database(self.instance, database)
-        call_args = list(args or [])
-        call_kwargs = dict(kwargs or {})
-        client = self._get_client(resolved_db)
         try:
-            return self._execute(client, model, method, call_args, call_kwargs)
+            return self._execute(client, model, method, args, kwargs)
         except (OdoolyError, OdoolyServerError) as exc:
             if _is_session_expired(exc) and not self.instance.session_id:
-                client = self._get_client(resolved_db, force_refresh=True)
+                refreshed = self._get_client(resolved_db, force_refresh=True)
                 try:
-                    return self._execute(client, model, method, call_args, call_kwargs)
+                    return self._execute(refreshed, model, method, args, kwargs)
                 except (OdoolyError, OdoolyServerError, OSError, RuntimeError) as retry_exc:
                     raise OdooError(
                         f"Odoo call {model}.{method} failed: {_format_server_error(retry_exc)}"
@@ -191,6 +187,20 @@ class OdooClient:
             ) from exc
         except (OSError, RuntimeError) as exc:
             raise OdooError(f"Odoo call {model}.{method} failed: {exc}") from exc
+
+    def call(
+        self,
+        model: str,
+        method: str,
+        args: list | None = None,
+        kwargs: dict | None = None,
+        database: str | None = None,
+    ) -> object:
+        resolved_db = _resolve_database(self.instance, database)
+        client = self._get_client(resolved_db)
+        return self._execute_with_retry(
+            resolved_db, client, model, method, list(args or []), dict(kwargs or {})
+        )
 
     def call_public(
         self,
@@ -219,22 +229,7 @@ class OdooClient:
                 if name not in parameters:
                     raise OdooError(f"missing positional parameter {name!r} for {model}.{method}")
                 args.append(parameters.pop(name))
-        try:
-            return self._execute(client, model, method, args, parameters)
-        except (OdoolyError, OdoolyServerError) as exc:
-            if _is_session_expired(exc) and not self.instance.session_id:
-                client = self._get_client(resolved_db, force_refresh=True)
-                try:
-                    return self._execute(client, model, method, args, parameters)
-                except (OdoolyError, OdoolyServerError, OSError, RuntimeError) as retry_exc:
-                    raise OdooError(
-                        f"Odoo call {model}.{method} failed: {_format_server_error(retry_exc)}"
-                    ) from retry_exc
-            raise OdooError(
-                f"Odoo call {model}.{method} failed: {_format_server_error(exc)}"
-            ) from exc
-        except (OSError, RuntimeError) as exc:
-            raise OdooError(f"Odoo call {model}.{method} failed: {exc}") from exc
+        return self._execute_with_retry(resolved_db, client, model, method, args, parameters)
 
     def fetch_page_html(
         self,

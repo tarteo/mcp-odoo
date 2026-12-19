@@ -13,6 +13,7 @@ from .registry import MethodSpec
 from .tools import tools_for_version
 from .tools.builtins import BUILTIN_TOOLS
 from .tools.common import (
+    Database,
     _messages,
     _readable_fields,
     archive_records,
@@ -31,15 +32,6 @@ from .tools.common import (
 )
 
 mcp = FastMCP("odoo")
-Database = Annotated[
-    str | None,
-    Field(
-        description=(
-            "Target Odoo database; required when no default is configured and "
-            "overrides a configured default."
-        )
-    ),
-]
 _config: Config | None = None
 _registered_tool_names: set[str] = set()
 _registered_tool_functions: dict[str, object] = {}
@@ -220,52 +212,7 @@ def _method_tool(spec: MethodSpec):
     return invoke
 
 
-@mcp.resource("odoo://models/{model}/records/{record_id}/messages")
-def record_messages_resource(model: str, record_id: str) -> list[dict]:
-    """Latest 20 chatter messages of a record."""
-    _require_resource_permission("read_messages")
-    return _messages(model, int(record_id), 20, 0)
-
-
-@mcp.resource("odoo://models/{model}/records")
-def model_records_resource(model: str) -> list[dict]:
-    """Recent records from an Odoo model."""
-    _require_resource_permission("search_records")
-    return _call(
-        model,
-        "search_read",
-        [[]],
-        {"fields": _readable_fields(model, None), "limit": 20, "offset": 0},
-    )
-
-
-@mcp.resource("odoo://models/{model}/records/{record_id}")
-def record_resource(model: str, record_id: str) -> dict | None:
-    """One Odoo record by ID."""
-    _require_resource_permission("read_record")
-    records = _call(
-        model,
-        "read",
-        [[int(record_id)]],
-        {"fields": _readable_fields(model, None)},
-    )
-    return records[0] if records else None
-
-
-@mcp.resource("odoo://databases/{database}/models/{model}/records/{record_id}/messages")
-def database_record_messages_resource(
-    database: str,
-    model: str,
-    record_id: str,
-) -> list[dict]:
-    """Latest 20 chatter messages of a record in the selected database."""
-    _require_resource_permission("read_messages")
-    return _messages(model, int(record_id), 20, 0, database)
-
-
-@mcp.resource("odoo://databases/{database}/models/{model}/records")
-def database_model_records_resource(database: str, model: str) -> list[dict]:
-    """Recent records from an Odoo model in the selected database."""
+def _read_model_records_resource(model: str, database: str | None = None) -> list[dict]:
     _require_resource_permission("search_records")
     return _call(
         model,
@@ -276,13 +223,7 @@ def database_model_records_resource(database: str, model: str) -> list[dict]:
     )
 
 
-@mcp.resource("odoo://databases/{database}/models/{model}/records/{record_id}")
-def database_record_resource(
-    database: str,
-    model: str,
-    record_id: str,
-) -> dict | None:
-    """One Odoo record by ID in the selected database."""
+def _read_record_resource(model: str, record_id: str, database: str | None = None) -> dict | None:
     _require_resource_permission("read_record")
     records = _call(
         model,
@@ -292,3 +233,54 @@ def database_record_resource(
         database,
     )
     return records[0] if records else None
+
+
+def _read_record_messages_resource(
+    model: str, record_id: str, database: str | None = None
+) -> list[dict]:
+    _require_resource_permission("read_messages")
+    return _messages(model, int(record_id), 20, 0, database)
+
+
+@mcp.resource("odoo://models/{model}/records/{record_id}/messages")
+def record_messages_resource(model: str, record_id: str) -> list[dict]:
+    """Latest 20 chatter messages of a record."""
+    return _read_record_messages_resource(model, record_id)
+
+
+@mcp.resource("odoo://models/{model}/records")
+def model_records_resource(model: str) -> list[dict]:
+    """Recent records from an Odoo model."""
+    return _read_model_records_resource(model)
+
+
+@mcp.resource("odoo://models/{model}/records/{record_id}")
+def record_resource(model: str, record_id: str) -> dict | None:
+    """One Odoo record by ID."""
+    return _read_record_resource(model, record_id)
+
+
+@mcp.resource("odoo://databases/{database}/models/{model}/records/{record_id}/messages")
+def database_record_messages_resource(
+    database: str,
+    model: str,
+    record_id: str,
+) -> list[dict]:
+    """Latest 20 chatter messages of a record in the selected database."""
+    return _read_record_messages_resource(model, record_id, database)
+
+
+@mcp.resource("odoo://databases/{database}/models/{model}/records")
+def database_model_records_resource(database: str, model: str) -> list[dict]:
+    """Recent records from an Odoo model in the selected database."""
+    return _read_model_records_resource(model, database)
+
+
+@mcp.resource("odoo://databases/{database}/models/{model}/records/{record_id}")
+def database_record_resource(
+    database: str,
+    model: str,
+    record_id: str,
+) -> dict | None:
+    """One Odoo record by ID in the selected database."""
+    return _read_record_resource(model, record_id, database)

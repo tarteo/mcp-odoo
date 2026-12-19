@@ -107,8 +107,10 @@ def _match_option_elements(
     exclude: str | None,
     target_sel: str | None,
     apply_to: str | None = None,
+    *,
+    direct_only: bool = False,
 ) -> list[etree._Element]:
-    candidates = [selected, *selected.iterdescendants()]
+    candidates = [selected] if direct_only else [selected, *selected.iterdescendants()]
     matched = None
     for candidate in candidates:
         if not isinstance(candidate.tag, str):
@@ -136,113 +138,134 @@ def _match_option_element(
     exclude: str | None,
     target_sel: str | None,
     apply_to: str | None = None,
+    *,
+    direct_only: bool = False,
 ) -> etree._Element | None:
-    matches = _match_option_elements(catalog, selected, selector, exclude, target_sel, apply_to)
+    matches = _match_option_elements(
+        catalog, selected, selector, exclude, target_sel, apply_to, direct_only=direct_only
+    )
     return matches[0] if matches else None
+
+
+def _control_elements(container: etree._Element) -> list[etree._Element]:
+    nested_containers = {"we-select", "we-button-group", "we-select-pager"}
+    return [
+        control
+        for control in container.iterdescendants()
+        if str(control.tag).casefold() in _OPTION_TAGS
+        and (
+            control.getparent() is None
+            or str(control.getparent().tag).casefold() not in (nested_containers | {"we-select-page"})
+        )
+        and not any(
+            str(anc.tag).casefold() in nested_containers
+            for anc in control.iterancestors()
+            if anc is not container
+        )
+    ]
+
+
+def _control_label(control: etree._Element, fallback: str) -> str:
+    raw = (
+        control.get("string")
+        or control.get("title")
+        or control.get("aria-label")
+        or control.get("data-name")
+        or control.get("data-variable")
+        or control.get("data-color")
+        or " ".join(" ".join(control.itertext()).split())
+        or " ".join(
+            str(ch.get("string") or "").strip()
+            for ch in control.xpath(".//we-button[@string]")
+            if ch.get("string")
+        )
+    )
+    return " ".join(str(raw).split()).strip() or fallback or "option"
+
+
+def _extract_choices(control: etree._Element) -> list[dict[str, Any]]:
+    choice_nodes = (
+        [control]
+        if str(control.tag).casefold() == "we-button"
+        else control.xpath(".//we-button[not(ancestor::we-selection-items//we-selection-items)]")
+    )
+    choices = [
+        {
+            "value": _choice_value(choice),
+            "label": " ".join(" ".join(choice.itertext()).split())
+            or choice.get("data-select-label")
+            or choice.get("string")
+            or choice.get("title")
+            or "",
+            "attributes": dict(choice.attrib),
+        }
+        for choice in choice_nodes
+    ]
+    if (
+        not choices
+        and str(control.tag).casefold() == "we-range"
+        and "|" in str(control.get("data-select-class") or "")
+    ):
+        choices = [
+            {
+                "value": part.strip(),
+                "label": part.strip() or "none",
+                "attributes": {"data-select-class": part.strip()},
+            }
+            for part in str(control.get("data-select-class") or "").split("|")
+        ]
+    return choices
 
 
 def customize_option_definitions(
     catalog: etree._Element,
     selected: etree._Element | None = None,
+    *,
+    direct_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract stable option metadata from Odoo's rendered snippets template."""
-    containers = catalog.xpath('.//*[@id="snippet_options"]//*[@data-selector]')
     definitions: list[dict[str, Any]] = []
     used: dict[str, int] = {}
-    for container in containers:
+    for container in catalog.xpath('.//*[@id="snippet_options"]//*[@data-selector]'):
         selector = str(container.get("data-selector") or "")
         exclude = container.get("data-exclude")
         target_sel = container.get("data-target")
         container_js = container.get("data-js") or container.get("id") or "Customize"
-        base_target = None
-        if selected is not None:
-            base_target = _match_option_element(catalog, selected, selector, exclude, target_sel)
-            if base_target is None:
-                continue
+        base_target = (
+            _match_option_element(
+                catalog, selected, selector, exclude, target_sel, direct_only=direct_only
+            )
+            if selected is not None
+            else None
+        )
+        if selected is not None and base_target is None:
+            continue
 
-        # Odoo's sizing_x option represents column width/offset handles on .row > div
         if container_js == "sizing_x" and selected is not None and base_target is not None:
             definitions.extend(
                 _sizing_option_definitions(base_target, selector, exclude, target_sel, used)
             )
             continue
 
-        controls = [
-            control
-            for control in container.iterdescendants()
-            if str(control.tag).casefold() in _OPTION_TAGS
-            and (
-                control.getparent() is None
-                or str(control.getparent().tag).casefold()
-                not in {"we-select", "we-button-group", "we-select-pager", "we-select-page"}
-            )
-            and not any(
-                str(anc.tag).casefold() in {"we-select", "we-button-group", "we-select-pager"}
-                for anc in control.iterancestors()
-                if anc is not container
-            )
-        ]
-        for control in controls:
+        for control in _control_elements(container):
             apply_to = control.get("data-apply-to")
             target = base_target
             if selected is not None and apply_to and base_target is not None:
                 target = _resolve_relative_target(base_target, apply_to)
                 if target is None:
                     continue
-            label = (
-                control.get("string")
-                or control.get("title")
-                or control.get("aria-label")
-                or control.get("data-name")
+            label = _control_label(control, container_js)
+            base = (
+                control.get("data-name")
                 or control.get("data-variable")
                 or control.get("data-color")
-                or " ".join(" ".join(control.itertext()).split())
-                or " ".join(
-                    str(ch.get("string") or "").strip()
-                    for ch in control.xpath(".//we-button[@string]")
-                    if ch.get("string")
-                )
+                or re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-")
+                or "option"
             )
-            label = " ".join(str(label).split()).strip() or container_js or "option"
-            base = control.get("data-name") or control.get("data-variable") or control.get("data-color")
-            if not base:
-                base = re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-") or "option"
             index = used.get(base, 0)
             used[base] = index + 1
             option_id = f"{base}_{index}" if index else base
-            choices = []
-            choice_nodes = control.xpath(
-                ".//we-button[not(ancestor::we-selection-items//we-selection-items)]"
-            )
-            if str(control.tag).casefold() == "we-button":
-                choice_nodes = [control]
-            for choice in choice_nodes:
-                choice_label = " ".join(choice.itertext()).split()
-                choices.append(
-                    {
-                        "value": _choice_value(choice),
-                        "label": " ".join(choice_label)
-                        or choice.get("data-select-label")
-                        or choice.get("string")
-                        or choice.get("title")
-                        or "",
-                        "attributes": dict(choice.attrib),
-                    }
-                )
-            if (
-                not choices
-                and str(control.tag).casefold() == "we-range"
-                and "|" in str(control.get("data-select-class") or "")
-            ):
-                for part in str(control.get("data-select-class") or "").split("|"):
-                    token = part.strip()
-                    choices.append(
-                        {
-                            "value": token,
-                            "label": token or "none",
-                            "attributes": {"data-select-class": token},
-                        }
-                    )
+            choices = _extract_choices(control)
             kind = _option_kind(control, choices)
             current_value = _option_current_value(target, control, choices, kind)
             for choice in choices:
@@ -378,102 +401,85 @@ def _option_kind(control: etree._Element, choices: list[dict[str, Any]]) -> str:
     return "action"
 
 
-def _last_pre_filter_child(target: etree._Element) -> etree._Element | None:
-    for cls in ("o_bg_video_container", "s_parallax_bg"):
-        found = next((c for c in target if isinstance(c.tag, str) and cls in _classes(c)), None)
-        if found is not None:
-            return found
-    return None
+def _insert_after_classes(
+    target: etree._Element,
+    element: etree._Element,
+    before_classes: tuple[str, ...],
+) -> None:
+    anchor = next(
+        (
+            c
+            for cls in before_classes
+            for c in target
+            if isinstance(c.tag, str) and cls in _classes(c)
+        ),
+        None,
+    )
+    if anchor is not None:
+        target.insert(target.index(anchor) + 1, element)
+    else:
+        target.insert(0, element)
 
 
-def _last_pre_shape_child(target: etree._Element) -> etree._Element | None:
-    for cls in ("o_we_bg_filter", "o_bg_video_container", "s_parallax_bg"):
-        found = next((c for c in target if isinstance(c.tag, str) and cls in _classes(c)), None)
-        if found is not None:
-            return found
-    return None
+def _apply_filter_color(target: etree._Element, value: str) -> None:
+    existing = next(
+        (c for c in target if isinstance(c.tag, str) and "o_we_bg_filter" in _classes(c)),
+        None,
+    )
+    if not value or value.casefold() == "none":
+        if existing is not None:
+            target.remove(existing)
+        return
+    if existing is None:
+        existing = etree.Element("div", {"class": "o_we_bg_filter"})
+        _insert_after_classes(target, existing, ("o_bg_video_container", "s_parallax_bg"))
+    _set_classes(existing, [t for t in _classes(existing) if t.startswith("bg-")], False)
+    _set_style(existing, "background-color", "")
+    _set_style(existing, "background-image", "")
+    if _CSS_GRADIENT_RE.match(value):
+        _set_style(existing, "background-image", f"{value} !important")
+    elif _CSS_COLOR_RE.match(value):
+        _set_style(existing, "background-color", f"{value} !important")
+    else:
+        token = value if value.startswith("bg-") else f"bg-{value}"
+        _set_classes(existing, ["o_we_bg_filter", token], True)
 
 
 def _apply_color_option(target: etree._Element, attrs: dict[str, Any], raw_value: Any) -> None:
     value = "" if raw_value is None or raw_value is False else str(raw_value).strip()
     if "data-select-filter-color" in attrs:
-        existing = next(
-            (c for c in target if isinstance(c.tag, str) and "o_we_bg_filter" in _classes(c)),
-            None,
-        )
-        if not value or value.casefold() == "none":
-            if existing is not None:
-                target.remove(existing)
-            return
-        if existing is None:
-            existing = etree.Element("div")
-            existing.set("class", "o_we_bg_filter")
-            anchor = _last_pre_filter_child(target)
-            if anchor is not None:
-                target.insert(target.index(anchor) + 1, existing)
-            else:
-                target.insert(0, existing)
-        bg_classes = [t for t in _classes(existing) if t.startswith("bg-")]
-        _set_classes(existing, bg_classes, False)
-        _set_style(existing, "background-color", "")
-        _set_style(existing, "background-image", "")
-        if _CSS_GRADIENT_RE.match(value):
-            _set_style(existing, "background-image", f"{value} !important")
-        elif _CSS_COLOR_RE.match(value):
-            _set_style(existing, "background-color", f"{value} !important")
-        else:
-            token = value if value.startswith("bg-") else f"bg-{value}"
-            _set_classes(existing, ["o_we_bg_filter", token], True)
+        _apply_filter_color(target, value)
         return
 
     prefix = str(attrs.get("data-color-prefix") or "bg-")
     css_prop = str(attrs.get("data-css-property") or ("background-color" if prefix == "bg-" else "color"))
     with_combinations = bool(attrs.get("data-with-combinations"))
-    cc_classes = ["o_cc", "o_cc1", "o_cc2", "o_cc3", "o_cc4", "o_cc5"]
-    prefixed_classes = [t for t in _classes(target) if t.startswith(prefix)]
+    clear_classes = [t for t in _classes(target) if t.startswith(prefix)]
+    if with_combinations:
+        clear_classes.extend(["o_cc", "o_cc1", "o_cc2", "o_cc3", "o_cc4", "o_cc5"])
+    _set_classes(target, clear_classes, False)
+    _set_style(target, css_prop, "")
 
     if not value or value.casefold() == "none":
-        if with_combinations:
-            _set_classes(target, cc_classes, False)
-        _set_classes(target, prefixed_classes, False)
-        _set_style(target, css_prop, "")
         return
 
     cc_match = re.fullmatch(r"(?:o_cc)?([1-5])", value, re.IGNORECASE)
     if with_combinations and cc_match:
-        _set_classes(target, cc_classes + prefixed_classes, False)
         _set_style(target, "background-color", "")
         _set_classes(target, ["o_cc", f"o_cc{cc_match.group(1)}", "o_colored_level"], True)
         return
 
     if _CSS_GRADIENT_RE.match(value):
-        if with_combinations:
-            _set_classes(target, cc_classes, False)
-        _set_classes(target, prefixed_classes, False)
         _set_style(target, "background-color", "")
         _set_style(target, "background-image", f"{value} !important")
-        if prefix == "bg-":
-            _set_classes(target, ["o_colored_level"], True)
-        return
-
-    if _CSS_COLOR_RE.match(value):
-        if with_combinations:
-            _set_classes(target, cc_classes, False)
-        _set_classes(target, prefixed_classes, False)
+    elif _CSS_COLOR_RE.match(value):
         _set_style(target, css_prop, f"{value} !important")
-        if prefix == "bg-":
-            _set_classes(target, ["o_colored_level"], True)
-        return
+    else:
+        token = value if value.startswith(prefix) else f"{prefix}{value}"
+        _set_classes(target, [token], True)
 
-    token = value if value.startswith(prefix) else f"{prefix}{value}"
-    if with_combinations:
-        _set_classes(target, cc_classes, False)
-    _set_classes(target, prefixed_classes, False)
-    _set_style(target, css_prop, "")
-    add_tokens = [token]
     if prefix == "bg-":
-        add_tokens.append("o_colored_level")
-    _set_classes(target, add_tokens, True)
+        _set_classes(target, ["o_colored_level"], True)
 
 
 def _apply_shape_option(target: etree._Element, raw_value: Any) -> None:
@@ -486,13 +492,8 @@ def _apply_shape_option(target: etree._Element, raw_value: Any) -> None:
         return
     slug = shape.replace("/", "_")
     target.set("data-oe-shape-data", f"{{'shape':'{shape}','showOnMobile': true}}")
-    shape_el = etree.Element("div")
-    shape_el.set("class", f"o_we_shape o_{slug} o_shape_show_mobile")
-    anchor = _last_pre_shape_child(target)
-    if anchor is not None:
-        target.insert(target.index(anchor) + 1, shape_el)
-    else:
-        target.insert(0, shape_el)
+    shape_el = etree.Element("div", {"class": f"o_we_shape o_{slug} o_shape_show_mobile"})
+    _insert_after_classes(target, shape_el, ("o_we_bg_filter", "o_bg_video_container", "s_parallax_bg"))
 
 
 def _apply_column_count(target: etree._Element, raw_value: Any) -> None:

@@ -44,16 +44,9 @@ def _is_image_bytes(data: bytes) -> bool:
 def _decode_website_image(value: str, field: str) -> bytes:
     compact = "".join(value.split())
     try:
-        data = base64.b64decode(compact.encode("ascii"), validate=True)
+        return base64.b64decode(compact.encode("ascii"), validate=True)
     except (UnicodeEncodeError, ValueError, binascii.Error) as exc:
         raise ValueError(f"{field} must be valid base64 image data or an HTTP(S) image URL") from exc
-    if len(data) > _MAX_WEBSITE_IMAGE_BYTES:
-        raise ValueError(f"{field} image exceeds {_MAX_WEBSITE_IMAGE_BYTES} bytes")
-    if len(data) == 0:
-        raise ValueError(f"{field} image is empty")
-    if not _is_image_bytes(data):
-        raise ValueError(f"{field} is not a recognized image")
-    return data
 
 
 def _download_website_image(url: str, field: str) -> bytes:
@@ -88,12 +81,8 @@ def _download_website_image(url: str, field: str) -> bytes:
         raise ValueError(f"could not download {field} image: {exc.reason}") from exc
     except TimeoutError as exc:
         raise ValueError(f"timed out downloading {field} image") from exc
-    if len(data) > _MAX_WEBSITE_IMAGE_BYTES:
-        raise ValueError(f"{field} image exceeds {_MAX_WEBSITE_IMAGE_BYTES} bytes")
     if content_type and not content_type.startswith("image/") and content_type != "application/octet-stream":
         raise ValueError(f"{field} URL did not return an image Content-Type")
-    if not _is_image_bytes(data):
-        raise ValueError(f"{field} URL did not return a recognized image")
     return data
 
 
@@ -121,6 +110,8 @@ def _encode_website_image(value: str, field: str) -> str:
             raise ValueError(f"{field} URL must use HTTP or HTTPS")
         else:
             data = _decode_website_image(value, field)
+    if not data:
+        raise ValueError(f"{field} image is empty")
     if len(data) > _MAX_WEBSITE_IMAGE_BYTES:
         raise ValueError(f"{field} image exceeds {_MAX_WEBSITE_IMAGE_BYTES} bytes")
     if not _is_image_bytes(data):

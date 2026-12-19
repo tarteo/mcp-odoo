@@ -1321,6 +1321,74 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         desc = website_api.snippet_descriptions_from_element(source)
         self.assertEqual(len(desc["images"]), 1)
 
+    def test_region_local_customize_options_discovered_and_saved_generically(self) -> None:
+        rendered_page = (
+            '<html><body><div id="wrapwrap"><footer>'
+            '<div id="footer" data-oe-model="ir.ui.view" data-oe-id="91" data-oe-xpath="/data/xpath/div">'
+            '<section data-snippet="s_text_block"><p>Footer</p></section>'
+            '</div>'
+            '<div id="custom_widget_wrap" class="d-flex justify-content-center" '
+            'data-oe-model="ir.ui.view" data-oe-id="305" data-oe-xpath="/data/xpath/div">'
+            '<a href="#top">Top</a>'
+            '</div>'
+            '</footer></div></body></html>'
+        )
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-selector="#wrapwrap > footer">'
+            '<we-checkbox data-name="custom_widget_opt" data-customize-website-views="my_mod.widget"/>'
+            '<we-select data-name="widget_align" data-apply-to="#custom_widget_wrap">'
+            '<we-button string="Left" data-select-class="justify-content-start"/>'
+            '<we-button string="Right" data-select-class="justify-content-end"/>'
+            '</we-select>'
+            '</div>'
+            '</div></root>'
+        )
+        api = MagicMock()
+        api.render_snippet_catalog.return_value = catalog
+        view_arch = (
+            '<data><xpath expr="//div[@id=\'footer\']" position="after">'
+            '<div id="custom_widget_wrap" class="d-flex justify-content-center"><a href="#top">Top</a></div>'
+            '</xpath></data>'
+        )
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
+            patch("mcp_odoo.tools.website._website_18.context._read_one", return_value={"id": 305, "arch": view_arch}),
+            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+        ):
+            listed = website_18.list_customize_options(snippet="o_footer")["options"]
+            self.assertEqual([opt["id"] for opt in listed], ["custom_widget_opt", "widget_align"])
+            res = website_18.edit_footer(options={"widget_align": "Right"})
+        self.assertTrue(res["saved"])
+        self.assertEqual(save_section.call_args.args[0], 305)
+        self.assertEqual(save_section.call_args.args[2], "/data/xpath/div")
+        self.assertIn("justify-content-end", save_section.call_args.args[1].get("class"))
+
+    def test_active_footer_view_prefers_branded_footer_from_rendered_html(self) -> None:
+        rendered_page = (
+            '<html><body><div id="wrapwrap"><footer>'
+            '<div id="footer" data-oe-model="ir.ui.view" data-oe-id="412" data-oe-xpath="/data/xpath/div">'
+            '<section data-snippet="s_text_block"><p>Custom Theme Footer</p></section>'
+            '</div>'
+            '</footer></div></body></html>'
+        )
+        footer_arch = (
+            '<data><xpath expr="//div[@id=\'footer\']" position="replace">'
+            '<div id="footer"><section data-snippet="s_text_block"><p>Custom Theme Footer</p></section></div>'
+            '</xpath></data>'
+        )
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
+            patch("mcp_odoo.tools.website._website_18.context._read_one", return_value={"id": 412, "arch": footer_arch}),
+            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+        ):
+            view_id, _, footer_el = website_18.context._active_footer_view(1, None)
+        self.assertEqual(view_id, 412)
+        self.assertEqual(footer_el.get("id"), "footer")
+        raw_call.assert_not_called()
+
     def test_render_snippet_catalog_uses_render_public_asset_and_clones_rendered_body(self) -> None:
         website_api.clear_catalog_cache()
         config = parse_config(

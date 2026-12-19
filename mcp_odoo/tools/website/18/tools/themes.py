@@ -75,6 +75,29 @@ def list_theme_options(
     }
 
 
+def _apply_scss_group(
+    entries: dict[str, Any],
+    *,
+    kind: str,
+    url: str,
+    color: bool,
+    website_id: int,
+    database: str | None,
+) -> dict[str, str]:
+    invalid = [key for key in entries if not re.fullmatch(r"[A-Za-z0-9_-]+", key)]
+    if invalid:
+        raise ValueError(f"invalid {kind} key(s): {invalid}")
+    values = {key: customize._scss_literal(value, color=color) for key, value in entries.items()}
+    context._call_ui_void(
+        "web_editor.assets",
+        "make_scss_customization",
+        None,
+        {"url": url, "values": values, "context": {"website_id": website_id}},
+        database,
+    )
+    return values
+
+
 @tool_name("set_theme_options")
 @odoo_versions("18.0")
 def set_theme_options(
@@ -95,39 +118,23 @@ def set_theme_options(
         raise ValueError("provide variables and/or colors")
     applied: dict[str, dict[str, str]] = {}
     if variables:
-        invalid = [key for key in variables if not re.fullmatch(r"[A-Za-z0-9_-]+", key)]
-        if invalid:
-            raise ValueError(f"invalid theme variable key(s): {invalid}")
-        values = {key: customize._scss_literal(value) for key, value in variables.items()}
-        context._call_ui_void(
-            "web_editor.assets",
-            "make_scss_customization",
-            None,
-            {
-                "url": "/website/static/src/scss/options/user_values.scss",
-                "values": values,
-                "context": {"website_id": resolved},
-            },
-            database,
+        applied["variables"] = _apply_scss_group(
+            variables,
+            kind="theme variable",
+            url=customize._USER_VALUES_SCSS,
+            color=False,
+            website_id=resolved,
+            database=database,
         )
-        applied["variables"] = values
     if colors:
-        invalid = [key for key in colors if not re.fullmatch(r"[A-Za-z0-9_-]+", key)]
-        if invalid:
-            raise ValueError(f"invalid color key(s): {invalid}")
-        values = {key: customize._scss_literal(value, color=True) for key, value in colors.items()}
-        context._call_ui_void(
-            "web_editor.assets",
-            "make_scss_customization",
-            None,
-            {
-                "url": "/website/static/src/scss/options/colors/user_color_palette.scss",
-                "values": values,
-                "context": {"website_id": resolved},
-            },
-            database,
+        applied["colors"] = _apply_scss_group(
+            colors,
+            kind="color",
+            url=customize._USER_COLORS_SCSS,
+            color=True,
+            website_id=resolved,
+            database=database,
         )
-        applied["colors"] = values
     return {"website_id": resolved, "applied": applied}
 
 

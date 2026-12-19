@@ -10,10 +10,10 @@ from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
 from ..api import (
+    _insert_child_at,
     apply_local_customize_options,
     edit_snippet_elements,
     find_repeatable_item,
-    find_snippet,
     insert_snippet_element,
     set_device_visibility,
     set_link_classes,
@@ -24,26 +24,29 @@ from ..api import (
     snippet_descriptions,
     snippet_descriptions_from_element,
 )
-from . import context, customize
-from .context import PageId, PageUrl, SnippetOccurrence, WebsiteId
-
-TextTagName = Literal["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]
-
-TextStyleName = Literal[
-    "default",
-    "display-1",
-    "display-2",
-    "display-3",
-    "display-4",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "lead",
-    "small",
-]
+from . import context
+from .context import (
+    BackgroundImagesParam,
+    DeviceVisibilityParam,
+    DuplicateItemsParam,
+    ImagesParam,
+    ItemParam,
+    LinkClassesParam,
+    LinksParam,
+    OptionsParam,
+    PageId,
+    PageUrl,
+    RemoveItemsParam,
+    SnippetOccurrence,
+    SpacingParam,
+    TextAlignParam,
+    TextsParam,
+    TextStyleName,
+    TextStylesParam,
+    TextTagName,
+    TextTagsParam,
+    WebsiteId,
+)
 
 
 @tool_name("list_snippets")
@@ -138,7 +141,9 @@ def list_page_snippets(
     if region == "mega_menu":
         if menu_id is None or menu_id < 1:
             raise ValueError("menu_id is required when region is 'mega_menu'")
-        record = context._read_one("website.menu", menu_id, ["id", "name", "mega_menu_content", "mega_menu_classes"], database)
+        record = context._read_one(
+            "website.menu", menu_id, ["id", "name", "mega_menu_content", "mega_menu_classes"], database
+        )
         selected = context._mega_menu_root(
             record.get("mega_menu_content") or "",
             record.get("mega_menu_classes") or "",
@@ -260,80 +265,19 @@ def insert_snippet(
         Field(description="Optional repeatable item or column ID (e.g. item_0 or col_0) inside target_snippet when placement='inside'."),
     ] = None,
     position: Annotated[int | None, Field(description="Zero-based insertion position (top-level or inside target container); omitted appends.")] = None,
-    options: Annotated[
-        dict[str, Any] | None,
-        Field(description="Option IDs and UI values from list_customize_options."),
-    ] = None,
-    texts: Annotated[
-        dict[str, str] | None,
-        Field(
-            description=(
-                "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
-                "b/strong, i/em, u, s/del, code, br, and a with href/title. "
-                "Span/i/a elements retain only allowlisted Odoo utility classes. "
-                "Unsafe link schemes are rejected; unsupported tags and attributes are stripped."
-            ),
-        ),
-    ] = None,
-    links: Annotated[
-        dict[str, str] | None,
-        Field(description="Link field IDs and new URLs from list_page_snippets."),
-    ] = None,
-    images: Annotated[
-        dict[str, str] | None,
-        Field(description="Image field IDs and HTTP(S) or relative Odoo image URLs."),
-    ] = None,
-    background_images: Annotated[
-        dict[str, str] | None,
-        Field(
-            description=(
-                "Background image field IDs from list_page_snippets. Values accept HTTP(S) "
-                "or relative URLs and replace the image while preserving other inline styles."
-            ),
-        ),
-    ] = None,
-    duplicate_items: Annotated[
-        list[str] | None,
-        Field(description="Repeatable item IDs to duplicate in the saved snippet structure."),
-    ] = None,
-    remove_items: Annotated[
-        list[str] | None,
-        Field(description="Repeatable item IDs to remove from the saved snippet structure."),
-    ] = None,
-    device_visibility: Annotated[
-        Literal["all", "desktop", "mobile"] | None,
-        Field(
-            description=(
-                "Show the selected snippet on all devices, desktop only, or mobile only, "
-                "using Odoo's device-visibility classes."
-            ),
-        ),
-    ] = None,
-    spacing: Annotated[
-        dict[Literal["top", "bottom"], int] | None,
-        Field(
-            description=(
-                "Optional top and/or bottom padding in pixels for the selected snippet; "
-                "each value must be between 0 and 256."
-            ),
-        ),
-    ] = None,
-    text_align: Annotated[
-        dict[str, Literal["left", "center", "right", "justify"]] | None,
-        Field(description="Optional text field IDs and Bootstrap text alignment (left, center, right, justify)."),
-    ] = None,
-    text_styles: Annotated[
-        dict[str, TextStyleName] | None,
-        Field(description="Optional text field IDs and Odoo/Bootstrap typography styles (default, display-1..4, h1..6, lead, small)."),
-    ] = None,
-    text_tags: Annotated[
-        dict[str, TextTagName] | None,
-        Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote)."),
-    ] = None,
-    link_classes: Annotated[
-        dict[str, str] | None,
-        Field(description="Optional link field IDs and allowlisted Odoo/Bootstrap button or link utility classes."),
-    ] = None,
+    options: OptionsParam = None,
+    texts: TextsParam = None,
+    links: LinksParam = None,
+    images: ImagesParam = None,
+    background_images: BackgroundImagesParam = None,
+    duplicate_items: DuplicateItemsParam = None,
+    remove_items: RemoveItemsParam = None,
+    device_visibility: DeviceVisibilityParam = None,
+    spacing: SpacingParam = None,
+    text_align: TextAlignParam = None,
+    text_styles: TextStylesParam = None,
+    text_tags: TextTagsParam = None,
+    link_classes: LinkClassesParam = None,
     database: Database = None,
 ) -> dict:
     """Insert an Odoo-rendered snippet at a semantic location and save it through protected APIs."""
@@ -358,18 +302,11 @@ def insert_snippet(
                 if target_occurrence >= len(blocks):
                     raise ValueError(f"footer snippet occurrence {target_occurrence} was not found")
                 container = find_repeatable_item(blocks[target_occurrence], target_item)
-            if position is not None:
-                el_children = [c for c in container if isinstance(c.tag, str)]
-                if position > len(el_children):
-                    raise ValueError(f"position must be between 0 and {len(el_children)}")
-                if position == len(el_children):
-                    container.append(source)
-                else:
-                    container.insert(container.index(el_children[position]), source)
-            else:
-                container.append(source)
+            _insert_child_at(container, source, position)
             inserted = source
             occurrence = len(context._footer_snippets(footer_el)) - 1
+            save_fn = lambda: context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
+            meta = {"snippet": "o_footer", "inserted_snippet": snippet, "occurrence": occurrence, "saved": True}
         else:
             view_id, root = context._page_view_arch(page, database)
             inserted, occurrence = insert_snippet_element(
@@ -382,6 +319,8 @@ def insert_snippet(
                 catalog,
                 target_item=target_item,
             )
+            save_fn = lambda: context._save_page_view(view_id, root, website, database)
+            meta = {"snippet": snippet, "occurrence": occurrence, "saved": True}
         result = _apply_element_mutations(
             catalog,
             inserted,
@@ -400,12 +339,8 @@ def insert_snippet(
             text_styles=text_styles,
             text_tags=text_tags,
         )
-        if is_footer_insert:
-            context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
-            result.update({"snippet": "o_footer", "inserted_snippet": snippet, "occurrence": occurrence, "saved": True})
-        else:
-            context._save_page_view(view_id, root, website, database)
-            result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
+        save_fn()
+        result.update(meta)
     return {"website_id": website, "page_id": page and page["id"], "page_url": url, **result}
 
 
@@ -426,69 +361,20 @@ def edit_snippet(
     page_id: PageId = None,
     page_url: PageUrl = None,
     website_id: WebsiteId = None,
-    item: Annotated[
-        str | None,
-        Field(description="Optional sub-element ID (item_N, col_N, image_N, or link_N) within the selected snippet to target for edits and customize options."),
-    ] = None,
-    options: Annotated[dict[str, Any] | None, Field(description="UI option IDs and values from list_customize_options.")] = None,
-    texts: Annotated[
-        dict[str, str] | None,
-        Field(
-            description=(
-                "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
-                "b/strong, i/em, u, s/del, code, br, and a with href/title. "
-                "Span/i/a elements retain only allowlisted Odoo utility classes. "
-                "Unsafe link schemes are rejected; unsupported tags and attributes are stripped."
-            )
-        ),
-    ] = None,
-    links: Annotated[dict[str, str] | None, Field(description="Semantic link field IDs and replacement URLs.")] = None,
-    images: Annotated[dict[str, str] | None, Field(description="Semantic image field IDs and image URLs.")] = None,
-    background_images: Annotated[
-        dict[str, str] | None,
-        Field(
-            description=(
-                "Background image field IDs from list_page_snippets. Values accept HTTP(S) "
-                "or relative URLs and replace the image while preserving other inline styles."
-            ),
-        ),
-    ] = None,
-    duplicate_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to duplicate in the saved snippet structure.")] = None,
-    remove_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to remove from the saved snippet structure.")] = None,
-    device_visibility: Annotated[
-        Literal["all", "desktop", "mobile"] | None,
-        Field(
-            description=(
-                "Show the selected snippet on all devices, desktop only, or mobile only, "
-                "using Odoo's device-visibility classes."
-            ),
-        ),
-    ] = None,
-    spacing: Annotated[
-        dict[Literal["top", "bottom"], int] | None,
-        Field(
-            description=(
-                "Optional top and/or bottom padding in pixels for the selected snippet; "
-                "each value must be between 0 and 256."
-            ),
-        ),
-    ] = None,
-    text_align: Annotated[
-        dict[str, Literal["left", "center", "right", "justify"]] | None,
-        Field(description="Optional text field IDs and Bootstrap text alignment (left, center, right, justify)."),
-    ] = None,
-    text_styles: Annotated[
-        dict[str, TextStyleName] | None,
-        Field(description="Optional text field IDs and Odoo/Bootstrap typography styles (default, display-1..4, h1..6, lead, small)."),
-    ] = None,
-    text_tags: Annotated[
-        dict[str, TextTagName] | None,
-        Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote)."),
-    ] = None,
-    link_classes: Annotated[
-        dict[str, str] | None,
-        Field(description="Optional link field IDs and allowlisted Odoo/Bootstrap button or link utility classes."),
-    ] = None,
+    item: ItemParam = None,
+    options: OptionsParam = None,
+    texts: TextsParam = None,
+    links: LinksParam = None,
+    images: ImagesParam = None,
+    background_images: BackgroundImagesParam = None,
+    duplicate_items: DuplicateItemsParam = None,
+    remove_items: RemoveItemsParam = None,
+    device_visibility: DeviceVisibilityParam = None,
+    spacing: SpacingParam = None,
+    text_align: TextAlignParam = None,
+    text_styles: TextStylesParam = None,
+    text_tags: TextTagsParam = None,
+    link_classes: LinkClassesParam = None,
     database: Database = None,
 ) -> dict:
     """Edit a regular page snippet through Odoo's protected ir.ui.view.save API."""
@@ -552,25 +438,14 @@ def remove_snippet(
     if snippet != "o_footer" and page is None:
         raise ValueError("page_id or page_url is required")
     with context._editor_lock(website, url, database):
-        if snippet == "o_footer":
-            footer_view_id, _, footer_el = context._active_footer_view(website, database)
-            blocks = context._footer_snippets(footer_el)
-            if occurrence < 0 or occurrence >= len(blocks):
-                raise ValueError(f"footer snippet occurrence {occurrence} was not found")
-            selected = blocks[occurrence]
-            parent = selected.getparent()
-            if parent is None:
-                raise ValueError("the selected footer snippet has no parent")
-            parent.remove(selected)
-            context._save_view_section(footer_view_id, footer_el, "//div[@id='footer']", website, database)
-        else:
-            view_id, root = context._page_view_arch(page, database)
-            selected = find_snippet(root, snippet, occurrence)
-            parent = selected.getparent()
-            if parent is None:
-                raise ValueError("the selected snippet has no parent")
-            parent.remove(selected)
-            context._save_page_view(view_id, root, website, database)
+        selected, save_target = context._open_editable_target(
+            snippet, occurrence, None, page, website, database
+        )
+        parent = selected.getparent()
+        if parent is None:
+            raise ValueError("the selected snippet has no parent")
+        parent.remove(selected)
+        save_target()
     return {
         "website_id": website,
         "page_id": page and page["id"],

@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from lxml import html as lxml_html
 from pydantic import Field
@@ -45,6 +45,84 @@ PageUrl = Annotated[
 SnippetOccurrence = Annotated[
     int,
     Field(description="Zero-based occurrence of the snippet key on the page."),
+]
+TextStyleName = Literal[
+    "default",
+    "display-1",
+    "display-2",
+    "display-3",
+    "display-4",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "lead",
+    "small",
+]
+TextTagName = Literal["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]
+ItemParam = Annotated[
+    str | None,
+    Field(description="Optional sub-element ID (item_N, col_N, image_N, link_N, or text_N) inside the selected target."),
+]
+OptionsParam = Annotated[
+    dict[str, Any] | None,
+    Field(description="UI option IDs and values from list_customize_options."),
+]
+TextsParam = Annotated[
+    dict[str, str] | None,
+    Field(
+        description=(
+            "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
+            "b/strong, i/em, u, s/del, code, br, and a with href/title. "
+            "Span/i/a elements retain only allowlisted Odoo utility classes."
+        ),
+    ),
+]
+LinksParam = Annotated[
+    dict[str, str] | None,
+    Field(description="Semantic link field IDs and replacement URLs."),
+]
+LinkClassesParam = Annotated[
+    dict[str, str] | None,
+    Field(description="Link field IDs and allowlisted Odoo/Bootstrap button or link utility classes."),
+]
+ImagesParam = Annotated[
+    dict[str, str] | None,
+    Field(description="Semantic image field IDs and HTTP(S) or relative Odoo image URLs."),
+]
+BackgroundImagesParam = Annotated[
+    dict[str, str] | None,
+    Field(description="Background image field IDs and HTTP(S), relative URLs, or '' to clear."),
+]
+DuplicateItemsParam = Annotated[
+    list[str] | None,
+    Field(description="Repeatable item IDs to duplicate in the saved structure."),
+]
+RemoveItemsParam = Annotated[
+    list[str] | None,
+    Field(description="Sub-element IDs (item_N, text_N, link_N, image_N) to remove from the saved structure."),
+]
+DeviceVisibilityParam = Annotated[
+    Literal["all", "desktop", "mobile"] | None,
+    Field(description="Show the target on all devices, desktop only, or mobile only."),
+]
+SpacingParam = Annotated[
+    dict[Literal["top", "bottom"], int] | None,
+    Field(description="Optional top and/or bottom padding in pixels (0..256) for the target."),
+]
+TextAlignParam = Annotated[
+    dict[str, Literal["left", "center", "right", "justify"]] | None,
+    Field(description="Optional text field IDs and Bootstrap text alignment (left, center, right, justify)."),
+]
+TextStylesParam = Annotated[
+    dict[str, TextStyleName] | None,
+    Field(description="Optional text field IDs and Odoo/Bootstrap typography styles (default, display-1..4, h1..6, lead, small)."),
+]
+TextTagsParam = Annotated[
+    dict[str, TextTagName] | None,
+    Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote)."),
 ]
 
 
@@ -89,7 +167,20 @@ def _find_website_view_by_key(key: str, website_id: int, database: str | None) -
 
 
 def _active_footer_view(website_id: int, database: str | None) -> tuple[int, Any, Any]:
-    """Locate the active website footer view inheriting website.layout."""
+    """Locate the active website footer view containing #footer."""
+    try:
+        footer_region = _rendered_region_element("footer", website_id, database)
+    except Exception:
+        footer_region = None
+    if footer_region is not None:
+        branded_footer = footer_region.xpath('.//div[@id="footer"][@data-oe-model="ir.ui.view"][@data-oe-id]')
+        if branded_footer and str(branded_footer[0].get("data-oe-id") or "").isdigit():
+            view_id = int(branded_footer[0].get("data-oe-id"))
+            view = _read_one("ir.ui.view", view_id, ["id", "arch"], database)
+            root = parse_view_arch(view["arch"])
+            matches = root.xpath('.//div[@id="footer"]')
+            if matches:
+                return int(view["id"]), root, matches[0]
     layout_views = _call(
         "ir.ui.view",
         "search_read",
@@ -119,8 +210,7 @@ def _active_footer_view(website_id: int, database: str | None) -> tuple[int, Any
         database,
     )
     if not records:
-        records = [_find_website_view_by_key("website.footer_custom", website_id, database)]
-    # Prefer website-specific override of an active footer view
+        raise ValueError("no active website footer view containing #footer was found")
     by_key: dict[str, dict] = {}
     for rec in records:
         rec_key = str(rec.get("key") or rec["id"])
@@ -180,6 +270,33 @@ def _is_excluded_slot_node(element: Any) -> bool:
     return False
 
 
+def _rendered_region_element(
+    region: str,
+    website_id: int,
+    database: str | None,
+    page_url: str = "/",
+) -> Any | None:
+    """Fetch rendered branded HTML and return the <header> or <footer> element inside its document."""
+    rendered_html = _fetch_page_html(page_url, website_id=website_id, database=database)
+    doc = lxml_html.fromstring(rendered_html)
+    region_nodes = doc.xpath(f"//div[@id='wrapwrap']/{region}") or doc.xpath(f"//{region}")
+    return region_nodes[0] if region_nodes else None
+
+
+def _nearest_branded_ancestor(element: Any) -> tuple[int, str] | None:
+    """Return (view_id, xpath) for the nearest branded ir.ui.view ancestor-or-self."""
+    cur = element
+    while cur is not None:
+        if (
+            cur.get("data-oe-model") == "ir.ui.view"
+            and str(cur.get("data-oe-id") or "").isdigit()
+            and cur.get("data-oe-xpath")
+        ):
+            return int(cur.get("data-oe-id")), str(cur.get("data-oe-xpath"))
+        cur = cur.getparent()
+    return None
+
+
 def _discover_structural_slots(
     region: str,
     website_id: int,
@@ -187,12 +304,9 @@ def _discover_structural_slots(
     page_url: str = "/",
 ) -> list[DynamicStructuralSlot]:
     """Discover active editable header/footer view slots dynamically from rendered branded HTML."""
-    rendered_html = _fetch_page_html(page_url, website_id=website_id, database=database)
-    doc = lxml_html.fromstring(rendered_html)
-    region_nodes = doc.xpath(f"//div[@id='wrapwrap']/{region}") or doc.xpath(f"//{region}")
-    if not region_nodes:
+    region_root = _rendered_region_element(region, website_id, database, page_url=page_url)
+    if region_root is None:
         return []
-    region_root = region_nodes[0]
 
     candidates: list[tuple[int, str, Any]] = []
     seen: set[tuple[int, str]] = set()
@@ -500,12 +614,7 @@ def _editor_lock(website_id: int, page_url: str, _database: str | None):
 
 
 def _call_ui_void(*args: Any, **kwargs: Any) -> None:
-    """Call a UI method whose successful Odoo JSON-RPC result is ``null``.
-
-    Odoo 18 XML-RPC cannot marshal ``None`` in a response, although the model
-    transaction has already committed. Treat exactly that transport quirk as a
-    successful completion; propagate every other error.
-    """
+    """Call a void Odoo UI method, ignoring legacy None-marshalling transport errors."""
     try:
         _call_public(*args, **kwargs)
     except RuntimeError as exc:

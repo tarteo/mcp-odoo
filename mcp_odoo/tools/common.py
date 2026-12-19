@@ -23,6 +23,25 @@ _call = call
 _call_public = call_public
 
 
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_non_empty(value: str, name: str) -> None:
+    if not value.strip():
+        raise ValueError(f"{name} must not be empty")
+
+
+def _require_positive_int(value: object, name: str) -> None:
+    if not _is_int(value) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
+def _require_positive_ids(ids: object) -> None:
+    if not isinstance(ids, list) or not ids or any(not _is_int(i) or i < 1 for i in ids):
+        raise ValueError("ids must be a non-empty list of positive integers")
+
+
 def _readable_fields(
     model: str,
     fields: list[str] | None,
@@ -207,16 +226,11 @@ def exec(
     database: Database = None,
 ) -> object:
     """Call a public Odoo model method with optional record IDs and named parameters."""
-    if not model.strip():
-        raise ValueError("model must not be empty")
-    if not method.strip():
-        raise ValueError("method must not be empty")
+    _require_non_empty(model, "model")
+    _require_non_empty(method, "method")
     if method.startswith("_"):
         raise ValueError("private Odoo methods cannot be called")
-    if ids is not None and (
-        not isinstance(ids, list)
-        or any(not isinstance(record_id, int) or isinstance(record_id, bool) for record_id in ids)
-    ):
+    if ids is not None and (not isinstance(ids, list) or any(not _is_int(i) for i in ids)):
         raise ValueError("ids must be a list of integers")
     if params is not None and not isinstance(params, dict):
         raise ValueError("params must be an object")
@@ -313,41 +327,27 @@ def schedule_activity(
     database: Database = None,
 ) -> object:
     """Schedule an activity on records of any model that implements mail.activity.mixin."""
-    if not model.strip():
-        raise ValueError("model must not be empty")
-    if not isinstance(ids, list) or not ids or any(
-        not isinstance(record_id, int)
-        or isinstance(record_id, bool)
-        or record_id < 1
-        for record_id in ids
-    ):
-        raise ValueError("ids must be a non-empty list of positive integers")
-    if activity_type_id is not None and (
-        not isinstance(activity_type_id, int)
-        or isinstance(activity_type_id, bool)
-        or activity_type_id < 1
-    ):
-        raise ValueError("activity_type_id must be a positive integer")
-    if user_id is not None and (
-        not isinstance(user_id, int) or isinstance(user_id, bool) or user_id < 1
-    ):
-        raise ValueError("user_id must be a positive integer")
+    _require_non_empty(model, "model")
+    _require_positive_ids(ids)
+    if activity_type_id is not None:
+        _require_positive_int(activity_type_id, "activity_type_id")
+    if user_id is not None:
+        _require_positive_int(user_id, "user_id")
     if act_type_xmlid and activity_type_id is not None:
         raise ValueError("provide either act_type_xmlid or activity_type_id, not both")
 
-    params: dict[str, Any] = {}
-    if act_type_xmlid:
-        params["act_type_xmlid"] = act_type_xmlid
-    if activity_type_id is not None:
-        params["activity_type_id"] = activity_type_id
-    if date_deadline is not None:
-        params["date_deadline"] = date_deadline
-    if summary is not None:
-        params["summary"] = summary
-    if note is not None:
-        params["note"] = note
-    if user_id is not None:
-        params["user_id"] = user_id
+    params: dict[str, Any] = {
+        key: value
+        for key, value in (
+            ("act_type_xmlid", act_type_xmlid or None),
+            ("activity_type_id", activity_type_id),
+            ("date_deadline", date_deadline),
+            ("summary", summary),
+            ("note", note),
+            ("user_id", user_id),
+        )
+        if value is not None
+    }
     return _call_public(model, "activity_schedule", ids, params, database)
 
 
@@ -359,15 +359,8 @@ def archive_records(
     database: Database = None,
 ) -> object:
     """Archive records on a model with an active field, using its Odoo action_archive behavior."""
-    if not model.strip():
-        raise ValueError("model must not be empty")
-    if not isinstance(ids, list) or not ids or any(
-        not isinstance(record_id, int)
-        or isinstance(record_id, bool)
-        or record_id < 1
-        for record_id in ids
-    ):
-        raise ValueError("ids must be a non-empty list of positive integers")
+    _require_non_empty(model, "model")
+    _require_positive_ids(ids)
     return _call_public(model, "action_archive", ids, {}, database)
 
 
