@@ -31,7 +31,7 @@ from .dom import (
 )
 
 if TYPE_CHECKING:
-    from .catalog import WebsiteApi
+    from .website_api import WebsiteApi
 
 
 _OPTION_TAGS = {

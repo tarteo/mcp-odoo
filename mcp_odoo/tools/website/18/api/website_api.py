@@ -18,17 +18,6 @@ if TYPE_CHECKING:
     from mcp_odoo.config import InstanceConfig
 
 
-def _rpc_error_message(value: object) -> str:
-    if not isinstance(value, dict):
-        return str(value)
-    data = value.get("data")
-    if isinstance(data, dict):
-        message = data.get("message") or data.get("name")
-        if message:
-            return str(message)
-    return str(value.get("message") or value)
-
-
 _CATALOG_CACHE: dict[tuple[str, str, int, int], etree._Element] = {}
 
 

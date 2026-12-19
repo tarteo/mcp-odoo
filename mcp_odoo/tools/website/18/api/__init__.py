@@ -5,8 +5,8 @@ calls. Persistence still goes through Odoo's public ``ir.ui.view.save`` editor
 contract rather than a raw ``arch_db`` write.
 """
 
-from . import catalog, customize, dom, editing
-from .catalog import WebsiteApi, clear_catalog_cache
+from . import customize, dom, editing, website_api
+from .website_api import WebsiteApi, clear_catalog_cache
 from .customize import apply_local_customize_options, customize_option_definitions
 from .dom import (
     WebsiteApiError,
@@ -36,7 +36,6 @@ __all__ = [
     "WebsiteApi",
     "WebsiteApiError",
     "apply_local_customize_options",
-    "catalog",
     "clear_catalog_cache",
     "customize",
     "customize_option_definitions",
@@ -57,4 +56,5 @@ __all__ = [
     "set_text_tags",
     "snippet_descriptions",
     "snippet_descriptions_from_element",
+    "website_api",
 ]
