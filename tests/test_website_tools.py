@@ -799,6 +799,315 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             ("url", "bundle", "content", "file_type"),
         )
 
+    def test_set_theme_options_serializes_scss_lists_such_as_google_fonts(self) -> None:
+        with (
+            patch("mcp_odoo.tools.website._website_18._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18._call_ui_void") as ui_call,
+        ):
+            result = set_theme_options(
+                variables={"google-fonts": ["Inter", "Inter Tight"], "font": "Inter"},
+                website_id=1,
+            )
+
+        self.assertEqual(result["applied"]["variables"]["google-fonts"], "('Inter', 'Inter Tight')")
+        self.assertEqual(result["applied"]["variables"]["font"], "'Inter'")
+        ui_call.assert_called_once()
+
+    def test_desktop_only_snippets_remain_inspectable_while_hidden_nodes_stay_excluded(self) -> None:
+        page = parse_view_arch(
+            """<t><div id="wrap">
+            <section class="s_text_block d-none d-lg-block o_snippet_mobile_invisible" data-snippet="s_text_block">
+                <p>Desktop text</p>
+                <p class="d-none">Truly hidden</p>
+                <a href="/go">Go</a>
+            </section>
+            </div></t>"""
+        )
+        desc = snippet_descriptions(page)[0]
+        self.assertEqual([f["value"] for f in desc["text_fields"]], ["Desktop text", "Go"])
+        self.assertEqual([l["value"] for l in desc["links"]], ["/go"])
+
+    def test_standalone_non_icon_spans_are_discovered_as_text_fields(self) -> None:
+        page = parse_view_arch(
+            """<t><div id="wrap">
+            <section data-snippet="s_custom">
+                <div class="d-flex">
+                    <span class="fa fa-shield"></span>
+                    <div><h4>Title</h4><span class="small">Subtitle text</span></div>
+                </div>
+                <p>Inline <span class="fw-bold">word</span></p>
+            </section>
+            </div></t>"""
+        )
+        desc = snippet_descriptions(page)[0]
+        values = [f["value"] for f in desc["text_fields"]]
+        self.assertEqual(values, ["Title", "Subtitle text", 'Inline <span class="fw-bold">word</span>'])
+
+    def test_inline_html_allows_button_and_icon_classes_while_stripping_unsafe_markup(self) -> None:
+        snippet = parse_view_arch('<section data-snippet="s_text_block"><p>Old</p></section>')
+        edit_snippet_elements(
+            snippet,
+            {
+                "text_0": (
+                    '<i class="fa fa-phone fa-fw me-2 position-fixed"></i>'
+                    '<a href="/join" class="btn btn-primary flat text-uppercase position-absolute">Join</a>'
+                )
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(
+            serialize_inner_html(snippet.xpath(".//p")[0]),
+            '<i class="fa fa-phone fa-fw me-2"></i>'
+            '<a href="/join" class="btn btn-primary flat text-uppercase">Join</a>',
+        )
+
+    def test_edit_snippet_elements_resolves_links_before_clearing_earlier_text_fields(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block">'
+            '<ul><li><a href="/a">A</a></li><li><a href="/b">B</a></li></ul>'
+            "</section>"
+        )
+        edit_snippet_elements(
+            snippet,
+            {"text_0": "", "text_3": "Updated B"},
+            {"link_1": "/new-b"},
+            None,
+            None,
+            None,
+        )
+        links = snippet.xpath(".//a[@href]")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].get("href"), "/new-b")
+        self.assertEqual(links[0].text, "Updated B")
+
+    def test_local_customize_options_handle_target_exclude_colors_filter_shape_columns_and_shadow(self) -> None:
+        catalog = parse_view_arch(
+            """<root><div id="snippet_options">
+            <div data-js="ContainerWidth" data-selector="section" data-target="> .container, > .o_container_small">
+              <we-button-group string="Content Width">
+                <we-button data-select-class="o_container_small" title="Small"/>
+                <we-button data-select-class="container" title="Regular"/>
+              </we-button-group>
+            </div>
+            <div data-js="layout_column" data-selector="section" data-target="> .s_allow_columns">
+              <we-select data-name="column_count_opt">
+                <we-button data-select-count="2">2</we-button>
+                <we-button data-select-count="3">3</we-button>
+              </we-select>
+            </div>
+            <div data-js="ColoredLevelBackground" data-selector="section">
+              <we-colorpicker data-name="bg_color_opt" data-color-prefix="bg-" data-with-combinations="selectColorCombination"/>
+              <we-colorpicker data-name="bg_filter_opt" data-select-filter-color="" data-color-prefix="bg-"/>
+            </div>
+            <div data-js="BackgroundImage" data-selector="section">
+              <we-imagepicker data-name="bg_image_opt" data-background=""/>
+            </div>
+            <div data-js="BackgroundShape" data-selector="section">
+              <we-select-pager data-name="bg_shape_opt">
+                <we-button data-shape="web_editor/Blobs/12" data-select-label="Blob 12"/>
+              </we-select-pager>
+            </div>
+            <div data-js="Box" data-selector="section .row > div">
+              <we-button-group string="Shadow" data-shadow-class="shadow">
+                <we-button data-set-shadow="">None</we-button>
+                <we-button data-set-shadow="outset">Outset</we-button>
+              </we-button-group>
+            </div>
+            <div data-js="sizing_x" data-selector=".row > div"/>
+            </div></root>"""
+        )
+        snippet = parse_view_arch(
+            '<section class="s_text_block" data-snippet="s_text_block">'
+            '<div class="container s_allow_columns"><p>Hello</p></div></section>'
+        )
+        apply_local_customize_options(
+            catalog,
+            snippet,
+            {
+                "content-width": "Small",
+                "column_count_opt": "2",
+                "bg_color_opt": "o_cc2",
+                "bg_image_opt": "https://cdn.example.com/bg.jpg",
+                "bg_filter_opt": "rgba(237, 28, 36, 0.5)",
+                "bg_shape_opt": "web_editor/Blobs/12",
+            },
+        )
+        inner = snippet.xpath("./div[contains(@class, 's_allow_columns')]")[0]
+        self.assertIn("o_container_small", inner.get("class"))
+        self.assertEqual(len(inner.xpath("./div[@class='row']/div")), 2)
+        self.assertIn("o_cc2", snippet.get("class"))
+        self.assertIn("oe_img_bg", snippet.get("class"))
+        self.assertTrue(snippet.xpath("./div[contains(@class, 'o_we_bg_filter')]"))
+        self.assertTrue(snippet.xpath("./div[contains(@class, 'o_web_editor_Blobs_12')]"))
+
+        col0 = website_api.find_repeatable_item(snippet, "col_0")
+        apply_local_customize_options(
+            catalog,
+            col0,
+            {"shadow": "Outset", "column_width": 5, "column_offset": 1},
+        )
+        self.assertIn("shadow", col0.get("class"))
+        self.assertIn("col-lg-5", col0.get("class"))
+        self.assertIn("offset-lg-1", col0.get("class"))
+
+    def test_text_alignment_and_text_styles_update_bootstrap_classes(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_title"><h2 class="display-3-fs" style="text-align: left;">Title</h2></section>'
+        )
+        website_api.set_text_alignment(snippet, {"text_0": "center"})
+        website_api.set_text_styles(snippet, {"text_0": "default"})
+        h2 = snippet.xpath(".//h2")[0]
+        self.assertIn("text-center", h2.get("class"))
+        self.assertNotIn("display-3-fs", h2.get("class") or "")
+        self.assertIsNone(h2.get("style"))
+
+    def test_global_customize_options_handle_checkbox_pipes_and_website_level_color(self) -> None:
+        catalog = parse_view_arch(
+            """<root><div id="snippet_options">
+            <div data-js="WebsiteLevelColor" data-selector="#wrapwrap > footer">
+              <we-colorpicker data-customize-website-color="" data-color="footer"
+                              data-customize-website-layer2-color="" data-layer-color="footer-custom"
+                              data-layer-gradient="footer-gradient"/>
+              <we-checkbox data-name="footer_copyright_opt"
+                           data-customize-website-views="website.footer_no_copyright|"/>
+              <we-checkbox data-name="footer_scrolltop_opt"
+                           data-customize-website-views="website.option_footer_scrolltop"
+                           data-customize-website-variable="false|true"
+                           data-variable="footer-scrolltop"/>
+            </div></div></root>"""
+        )
+        with (
+            patch("mcp_odoo.tools.website._website_18._call_ui_void") as scss,
+            patch("mcp_odoo.tools.website._website_18._apply_customize_data") as customize,
+        ):
+            website_18._apply_global_customize_options(
+                MagicMock(),
+                catalog,
+                {
+                    "footer": "rgba(0, 0, 0, 0.5)",
+                    "footer_copyright_opt": True,
+                    "footer_scrolltop_opt": True,
+                },
+                1,
+                "main",
+            )
+        customize.assert_any_call(True, [], ["website.footer_no_copyright"], False, 1, "main")
+        customize.assert_any_call(True, ["website.option_footer_scrolltop"], [], False, 1, "main")
+        urls = {call.args[3]["url"]: call.args[3]["values"] for call in scss.call_args_list}
+        self.assertEqual(
+            urls["/website/static/src/scss/options/colors/user_color_palette.scss"]["footer-custom"],
+            "rgba(0, 0, 0, 0.5)",
+        )
+        self.assertEqual(
+            urls["/website/static/src/scss/options/user_values.scss"]["footer-scrolltop"],
+            "true",
+        )
+
+    def test_header_cta_and_footer_copyright_edits_use_ir_ui_view_save(self) -> None:
+        cta_root = parse_view_arch(
+            '<t><section class="s_text_block" data-snippet="s_text_block"><div class="container">'
+            '<a href="/contactus" class="btn btn-primary btn_cta">Contact Us</a></div></section></t>'
+        )
+        cp_root = parse_view_arch(
+            '<t><span class="o_footer_copyright_name me-2">Copyright © Company name</span></t>'
+        )
+        api = MagicMock()
+        api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
+        with (
+            patch("mcp_odoo.tools.website._website_18._editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website._website_18._website_api", return_value=api),
+            patch(
+                "mcp_odoo.tools.website._website_18._header_cta_view",
+                return_value=(77, cta_root, cta_root.xpath(".//section")[0]),
+            ),
+            patch(
+                "mcp_odoo.tools.website._website_18._copyright_view",
+                return_value=(88, cp_root, cp_root.xpath(".//span")[0]),
+            ),
+            patch("mcp_odoo.tools.website._website_18._save_view_section") as save_section,
+        ):
+            website_18.edit_snippet(
+                "o_header", 0, texts={"text_0": "Lid worden"}, links={"link_0": "/join"}
+            )
+            website_18.edit_snippet(
+                "o_footer_copyright", 0, texts={"text_0": "Copyright © Example"}
+            )
+
+        self.assertEqual(save_section.call_count, 2)
+        self.assertEqual(save_section.call_args_list[0].args[0], 77)
+        self.assertEqual(save_section.call_args_list[0].args[2], "//section")
+        self.assertEqual(save_section.call_args_list[1].args[0], 88)
+        self.assertIn("o_footer_copyright_name", save_section.call_args_list[1].args[2])
+
+    def test_image_snippet_on_built_metadata_replaces_placeholder_with_img(self) -> None:
+        config = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "username": "editor",
+                "api_key": "secret",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        )
+        catalog = parse_view_arch(
+            """<root>
+            <div data-oe-type="snippet" data-template-key="website.s_image"><section data-snippet="s_image"/></div>
+            <div id="snippet_options"><div data-js="ImageSnippet" data-selector=".s_image"/></div>
+            </root>"""
+        )
+        api = website_api.WebsiteApi(config.instance, "main", MagicMock())
+        with patch.object(
+            api,
+            "render_template",
+            return_value=parse_view_arch('<div class="s_image"><svg/></div>'),
+        ):
+            source = api.snippet_source_from_catalog(catalog, "s_image")
+        self.assertEqual(source.tag, "img")
+        self.assertIn("img-fluid", source.get("class"))
+        desc = website_api.snippet_descriptions_from_element(source)
+        self.assertEqual(len(desc["images"]), 1)
+
+    def test_qweb_option_t_call_expansion_evaluates_t_set_t_if_and_t_att(self) -> None:
+        config = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "username": "editor",
+                "api_key": "secret",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        )
+        api = website_api.WebsiteApi(config.instance, "main", MagicMock())
+        parent_arch = parse_view_arch(
+            """<t>
+            <t t-set="base_sel" t-value="'section'"/>
+            <t t-call="web_editor.test_callee">
+                <t t-set="selector" t-value="base_sel + ', .col'"/>
+                <t t-set="enabled" t-value="True"/>
+                <t t-set="disabled" t-value="False"/>
+            </t>
+            </t>"""
+        )
+        callee_arch = (
+            '<t><div t-if="enabled" t-att-data-selector="selector">'
+            '<we-button t-if="disabled">Hidden</we-button>'
+            '<we-button data-select-class="ok">Visible</we-button>'
+            "</div></t>"
+        )
+        with patch.object(api, "_combined_arch", return_value=callee_arch):
+            api._expand_option_t_calls(parent_arch)
+        divs = parent_arch.xpath(".//div[@data-selector]")
+        self.assertEqual(len(divs), 1)
+        self.assertEqual(divs[0].get("data-selector"), "section, .col")
+        self.assertEqual([b.text for b in divs[0].xpath(".//we-button")], ["Visible"])
+
 
 if __name__ == "__main__":
     unittest.main()

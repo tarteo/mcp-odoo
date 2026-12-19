@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from xml.sax.saxutils import escape
 
@@ -15,6 +16,19 @@ class InlineHtmlError(ValueError):
 _ALLOWED_INLINE_TAGS = frozenset(
     {"a", "b", "strong", "i", "em", "u", "s", "del", "code", "br", "span"}
 )
+_FA_ICON_CLASS_RE = re.compile(r"^fa(?:-[a-z0-9-]+)?$")
+_ALLOWED_SPACING_CLASSES = frozenset(
+    {
+        "m-0", "m-1", "m-2", "m-3",
+        "mt-0", "mt-1", "mt-2", "mt-3", "mt-4",
+        "mb-0", "mb-1", "mb-2", "mb-3", "mb-4",
+        "ms-1", "ms-2", "ms-3",
+        "me-1", "me-2", "me-3",
+        "mx-auto",
+        "px-0", "px-2", "px-3", "px-4",
+        "py-0", "py-1", "py-2", "py-3",
+    }
+)
 _ALLOWED_SPAN_CLASSES = frozenset(
     {
         "text-o-color-1",
@@ -22,6 +36,11 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "text-o-color-3",
         "text-o-color-4",
         "text-o-color-5",
+        "bg-o-color-1",
+        "bg-o-color-2",
+        "bg-o-color-3",
+        "bg-o-color-4",
+        "bg-o-color-5",
         "text-primary",
         "text-secondary",
         "text-success",
@@ -32,8 +51,10 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "text-dark",
         "text-white",
         "text-black",
+        "text-muted",
         "fw-bold",
         "fw-semibold",
+        "fw-light",
         "fst-italic",
         "text-decoration-underline",
         "text-decoration-line-through",
@@ -46,12 +67,52 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "fs-4",
         "fs-5",
         "fs-6",
+        "small",
+        "lead",
+        "d-block",
+        "d-inline-block",
+        "rounded",
+        "rounded-circle",
+        "shadow",
+        "shadow-sm",
+        "o_force_ltr",
     }
+) | _ALLOWED_SPACING_CLASSES
+_ALLOWED_LINK_CLASSES = (
+    frozenset(
+        {
+            "btn",
+            "btn-primary",
+            "btn-secondary",
+            "btn-outline-primary",
+            "btn-outline-secondary",
+            "btn-link",
+            "btn-custom",
+            "btn-sm",
+            "btn-lg",
+            "flat",
+            "w-100",
+            "rounded-pill",
+            "rounded-circle",
+            "border-0",
+            "text-decoration-none",
+            "text-reset",
+        }
+    )
+    | _ALLOWED_SPAN_CLASSES
 )
 _DROP_CONTENT_TAGS = frozenset(
     {"embed", "iframe", "math", "noscript", "object", "script", "style", "svg", "template"}
 )
 _MAX_HTML_LENGTH = 100_000
+
+
+def _filter_classes(raw: str | None, allowed: frozenset[str], *, allow_fa: bool = False) -> list[str]:
+    result: list[str] = []
+    for token in (raw or "").split():
+        if token in allowed or (allow_fa and _FA_ICON_CLASS_RE.match(token)):
+            result.append(token)
+    return result
 
 
 def _append_text(element: etree._Element, text: str | None) -> None:
@@ -82,12 +143,15 @@ def _copy_contents(
                 title = child.get("title")
                 if title is not None:
                     copied.set("title", title)
+                classes = _filter_classes(child.get("class"), _ALLOWED_LINK_CLASSES)
+                if classes:
+                    copied.set("class", " ".join(classes))
             elif tag == "span":
-                classes = [
-                    token
-                    for token in (child.get("class") or "").split()
-                    if token in _ALLOWED_SPAN_CLASSES
-                ]
+                classes = _filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
+                if classes:
+                    copied.set("class", " ".join(classes))
+            elif tag == "i":
+                classes = _filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
                 if classes:
                     copied.set("class", " ".join(classes))
             _copy_contents(child, copied, safe_url)
