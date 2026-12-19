@@ -7,13 +7,14 @@ from unittest.mock import MagicMock, patch
 
 from mcp_odoo.config import parse_config
 from mcp_odoo.website_api import (
+    WebsiteApiError,
     apply_local_customize_options,
     customize_option_definitions,
     edit_snippet_elements,
     parse_view_arch,
     snippet_descriptions,
 )
-from mcp_odoo.website_inline import parse_inline_markdown
+from mcp_odoo.website_html import serialize_inner_html
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
@@ -39,7 +40,6 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             parameters = inspect.signature(function).parameters
             self.assertIn("texts", parameters)
             self.assertNotIn("content", parameters)
-            self.assertNotIn("content_markdown", parameters)
             self.assertNotIn("formatting", parameters)
 
     def test_website_tools_are_registered_only_for_odoo_18(self) -> None:
@@ -331,36 +331,15 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
 
 
 class WebsiteSnippetAndThemeTests(unittest.TestCase):
-    def test_inline_markdown_preserves_partial_bold_and_links(self) -> None:
-        parsed = parse_inline_markdown(
-            r"Welcome to **my company** and visit [*our site*](https://example.com). \*literal\*"
-        )
-        self.assertEqual(
-            parsed["text"],
-            "Welcome to my company and visit our site. *literal*",
-        )
-        self.assertEqual(
-            parsed["ranges"],
-            [
-                {"start": 11, "end": 21, "bold": True},
-                {
-                    "start": 32,
-                    "end": 40,
-                    "italic": True,
-                    "link": "https://example.com",
-                },
-            ],
-        )
-
-    def test_texts_accept_markdown_and_emit_semantic_markup(self) -> None:
+    def test_texts_accept_safe_inline_html(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Welcome</p><p>Second</p></section>'
         )
         result = edit_snippet_elements(
             snippet,
             {
-                "text_0": "Welcome to **my company**",
-                "text_1": "Visit [our site](https://example.com)",
+                "text_0": "Welcome to <strong>my company</strong>",
+                "text_1": 'Visit <a href="https://example.com">our <code>site</code></a>',
             },
             None,
             None,
@@ -371,6 +350,68 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual("".join(snippet.itertext()), "Welcome to my companyVisit our site")
         self.assertTrue(snippet.xpath('.//strong[text()="my company"]'))
         self.assertTrue(snippet.xpath('.//a[@href="https://example.com"]'))
+        self.assertTrue(snippet.xpath('.//code[text()="site"]'))
+        self.assertEqual(
+            serialize_inner_html(snippet.xpath(".//p")[1]),
+            'Visit <a href="https://example.com">our <code>site</code></a>',
+        )
+
+    def test_inline_html_strips_unsupported_markup_and_attributes(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p>Replace me</p></section>'
+        )
+        edit_snippet_elements(
+            snippet,
+            {
+                "text_0": (
+                    '<strong onclick="alert(1)">safe</strong><script>alert(2)</script>'
+                    '<img src="x" onerror="alert(3)"><code class="custom">print(1)</code>'
+                    '<a href="/about" target="_blank" title="About">link</a>'
+                )
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+
+        paragraph = snippet.xpath(".//p")[0]
+        self.assertEqual(
+            serialize_inner_html(paragraph),
+            '<strong>safe</strong><code>print(1)</code><a href="/about" title="About">link</a>',
+        )
+        self.assertFalse(snippet.xpath(".//script | .//img | .//*[@onclick] | .//*[@class]"))
+
+    def test_inline_html_rejects_unsafe_link_schemes(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p>Replace me</p></section>'
+        )
+        with self.assertRaises(WebsiteApiError):
+            edit_snippet_elements(
+                snippet,
+                {"text_0": '<a href="javascript:alert(1)">unsafe</a>'},
+                None,
+                None,
+                None,
+                None,
+            )
+
+    def test_non_html_markup_is_preserved_as_plain_text(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p>Replace me</p></section>'
+        )
+        edit_snippet_elements(
+            snippet,
+            {"text_0": "**not bold** and [not a link](https://example.com)"},
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(
+            serialize_inner_html(snippet.xpath(".//p")[0]),
+            "**not bold** and [not a link](https://example.com)",
+        )
 
     def test_snippet_options_are_derived_from_odoo_catalog(self) -> None:
         catalog = parse_view_arch(
@@ -495,7 +536,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             result = insert_snippet(
                 "s_text_block",
                 page_id=21,
-                texts={"text_0": "Welcome", "text_1": "Read **more**"},
+                texts={"text_0": "Welcome", "text_1": "Read <strong>more</strong>"},
             )
 
         api.render_snippet_catalog.assert_called_once_with(1)
@@ -504,10 +545,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertTrue(result["saved"])
         rendered = snippet_descriptions(root)[0]
         self.assertEqual(rendered["text_fields"][0]["value"], "Welcome")
-        self.assertEqual(rendered["text_fields"][1]["value"], "Read more")
-        self.assertTrue(
-            any(run.get("bold") for run in rendered["text_fields"][1]["formatting"]["ranges"])
-        )
+        self.assertEqual(rendered["text_fields"][1]["value"], "Read <strong>more</strong>")
+        self.assertNotIn("formatting", rendered["text_fields"][1])
 
     def test_page_snippet_inspection_reads_regular_blocks_from_view_arch(self) -> None:
         page = {"id": 21, "view_id": [50, "About"]}
@@ -528,6 +567,9 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         snippet = result["snippets"][0]
         self.assertEqual(snippet["key"], "s_text_block")
         self.assertEqual([field["id"] for field in snippet["text_fields"]], ["text_0", "text_1"])
+        self.assertEqual(snippet["text_fields"][0]["value"], "Hello <strong>team</strong>")
+        self.assertNotIn("formatting", snippet["text_fields"][0])
+        self.assertNotIn("ranges", snippet["text_fields"][0])
         self.assertEqual(snippet["links"][0]["value"], "/about")
         self.assertEqual(snippet["images"][0]["alt"], "Team")
 

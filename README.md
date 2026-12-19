@@ -153,17 +153,17 @@ Decorator order does not matter. Without `@tool_name`, the Python function name 
 Enable only the website tools needed for the MCP client. Website snippet and customization tools are available only for a connection with `version: "18.0"`.
 
 - `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
-- `list_customize_options` and `apply_customize_options` (plus inline Markdown/formatting in `insert_snippet` and `edit_snippet`)
+- `list_customize_options` and `apply_customize_options` (plus safe inline HTML editing in `insert_snippet` and `edit_snippet`)
 - `list_menus`, `add_menu`, `edit_menu`, `move_menu`, and `remove_menu`
 - `edit_website`
 - `list_pages`, `create_page`, `edit_page` (name and URL), `publish_page`, `unpublish_page`, and `optimize_seo`
 - `list_theme_options`, `set_theme_options`, and `switch_theme`
 
-Snippet catalogue discovery reads Odoo's combined `website.snippets` QWeb view and `website.snippet_options` view through `ir.ui.view.get_combined_arch`. `list_page_snippets` reads the page's QWeb architecture through Odoo RPC and reports semantic text/link/image and repeatable-item IDs for regular page blocks. Header and mega-menu customization can be targeted as `o_header` or `o_mega_menu_<id>`; mega-menu content is read and written through the protected `website.menu` model.
+Snippet catalogue discovery reads Odoo's combined `website.snippets` QWeb view and `website.snippet_options` view through `ir.ui.view.get_combined_arch`. `list_page_snippets` reads the page's QWeb architecture through Odoo RPC and reports semantic text/link/image and repeatable-item IDs for regular page blocks. Each text field's `value` is its raw inner HTML, without a separate formatting/range structure. Header and mega-menu customization can be targeted as `o_header` or `o_mega_menu_<id>`; mega-menu content is read and written through the protected `website.menu` model.
 
-`insert_snippet` obtains the selected snippet template through its combined `ir.ui.view` architecture, applies semantic placement and edits, and persists the complete `#wrap` through `ir.ui.view.save`, the same method used by the website editor. `edit_snippet` and `remove_snippet` use that protected API path for regular blocks. Customize controls are extracted from Odoo's combined `website.snippet_options` metadata: local class/style/attribute controls mutate the selected snippet, while website variables/views/assets use `web_editor.assets.make_scss_customization` and protected model updates. The implementation never exposes raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors to MCP callers.
+`insert_snippet` obtains the selected snippet template through its combined `ir.ui.view` architecture, applies semantic placement and edits, and persists the complete `#wrap` through `ir.ui.view.save`, the same method used by the website editor. `edit_snippet` and `remove_snippet` use that protected API path for regular blocks. Customize controls are extracted from Odoo's combined `website.snippet_options` metadata: local class/style/attribute controls mutate the selected snippet, while website variables/views/assets use `web_editor.assets.make_scss_customization` and protected model updates. The implementation does not expose raw `arch`, `arch_db`, XML, XPath, or CSS selectors; it exposes only individual inline HTML text-field values.
 
-`insert_snippet` and `edit_snippet` expose one `texts` mapping. Every value accepts restricted inline Markdown: plain text, `**bold**`, `*italic*`, `~~strikethrough~~`, and `[label](URL)`. Escaped Markdown punctuation remains literal. The API path emits safe semantic elements (`strong`, `em`, `s`, and `a`) directly and does not accept raw HTML, separate literal-content input, or a separate formatting mapping.
+`insert_snippet` and `edit_snippet` expose one `texts` mapping whose values are HTML fragments. Safe inline tags are `b`, `strong`, `i`, `em`, `u`, `s`, `del`, `code`, `br`, and `a`; links may have `href` and `title`. Unsafe link schemes are rejected, unsupported tags and attributes (including event handlers and inline styles) are stripped, and script/embed content is discarded. Plain text is accepted and safely escaped when saved. This applies to regular page snippets and mega-menu text. `list_page_snippets` returns each text field's inner HTML in `value`; it does not return formatting ranges.
 
 `edit_website` updates the website name, domain, logo, and favicon with one direct `website.write` call. Image values may be HTTP(S) URLs, `data:image/...;base64,...` values, raw base64, or an empty string to clear the image. Downloads and decoded images are size-limited; Odoo remains responsible for domain normalization and favicon conversion. Only image-presence metadata is returned, not binary data.
 
@@ -173,8 +173,8 @@ For a typical edit:
 2. `list_pages` to obtain `page_id` and `page_url`.
 3. `list_snippets` to select a snippet key; grouped snippets such as `s_instagram_page` and `s_company_team_detail` include their group.
 4. Optionally use `list_customize_options` to inspect a snippet's live Odoo UI options.
-5. `insert_snippet`; use top-level append/position or `before` / `after` / `inside` with a semantic target. The `texts` mapping accepts Markdown; links, images, options, and repeatable items are all API-backed.
-6. `list_page_snippets` to discover regular page blocks, including text, link, image, and repeatable-item IDs.
+5. `insert_snippet`; use top-level append/position or `before` / `after` / `inside` with a semantic target. The `texts` mapping accepts safe inline HTML; links, images, options, and repeatable items are all API-backed.
+6. `list_page_snippets` to discover regular page blocks, including text (with inner HTML in `value`), link, image, and repeatable-item IDs.
 7. `list_customize_options` with `o_header` or an `o_mega_menu_<id>` from `list_menus` to inspect protected structural customization metadata. `apply_customize_options` or `edit_snippet` can switch header views and theme variables or edit mega-menu fields.
 
 Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon.

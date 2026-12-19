@@ -376,7 +376,7 @@ def list_page_snippets(
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
-    """List regular page blocks from Odoo's view architecture with semantic field IDs."""
+    """List regular page blocks with semantic IDs and raw inline HTML text values."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
@@ -436,8 +436,9 @@ def insert_snippet(
         dict[str, str] | None,
         Field(
             description=(
-                "Text field IDs from list_page_snippets. Values accept restricted inline Markdown: "
-                "**bold**, *italic*, ~~strikethrough~~, and [label](URL)."
+                "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
+                "b/strong, i/em, u, s/del, code, br, and a with href/title. "
+                "Unsafe link schemes are rejected; unsupported tags and attributes are stripped."
             ),
         ),
     ] = None,
@@ -518,8 +519,9 @@ def edit_snippet(
         dict[str, str] | None,
         Field(
             description=(
-                "Text field IDs from list_page_snippets. Values accept restricted inline Markdown: "
-                "**bold**, *italic*, ~~strikethrough~~, and [link](URL)."
+                "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
+                "b/strong, i/em, u, s/del, code, br, and a with href/title. "
+                "Unsafe link schemes are rejected; unsupported tags and attributes are stripped."
             )
         ),
     ] = None,

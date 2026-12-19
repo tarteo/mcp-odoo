@@ -10,11 +10,12 @@ from __future__ import annotations
 import copy
 import re
 from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import urlsplit
 
 from lxml import etree, html
 from lxml.cssselect import CSSSelector
 
-from .website_inline import parse_inline_markdown
+from .website_html import parse_inline_html, serialize_inner_html
 
 if TYPE_CHECKING:
     from .config import InstanceConfig
@@ -309,81 +310,6 @@ def _style_value(style: str | None, name: str) -> str | None:
     return None
 
 
-def _inline_runs(element: etree._Element) -> dict[str, Any]:
-    text = "".join(element.itertext())
-    runs: list[dict[str, Any]] = []
-    cursor = 0
-
-    def visit(node: etree._Element, inherited: dict[str, Any]) -> None:
-        nonlocal cursor
-        style = dict(inherited)
-        tag = str(node.tag).casefold()
-        classes = _classes(node)
-        if tag in {"strong", "b"}:
-            style["bold"] = True
-        if tag in {"em", "i"}:
-            style["italic"] = True
-        if tag in {"u"}:
-            style["underline"] = True
-        if tag in {"s", "del", "strike"}:
-            style["strikethrough"] = True
-        if tag == "a" and node.get("href") is not None:
-            style["link"] = node.get("href")
-        if node.get("style"):
-            declarations = node.get("style") or ""
-            for prop, key in (("color", "color"), ("background-color", "background_color")):
-                value = _style_value(declarations, prop)
-                if value:
-                    style[key] = value
-            if "font-weight:bold" in declarations.replace(" ", "").casefold():
-                style["bold"] = True
-            if "font-style:italic" in declarations.replace(" ", "").casefold():
-                style["italic"] = True
-            decoration = _style_value(declarations, "text-decoration")
-            if decoration and "underline" in decoration:
-                style["underline"] = True
-            if decoration and "line-through" in decoration:
-                style["strikethrough"] = True
-        for class_name in classes:
-            highlight = re.fullmatch(r"o_text_highlight_([a-z0-9_]+)", class_name)
-            if highlight:
-                style["highlight"] = highlight.group(1)
-            if class_name in {"o_animated_text", "o_animate"}:
-                style["animate"] = True
-
-        if node.text:
-            append(node.text, style)
-        for child in node:
-            if isinstance(child.tag, str):
-                visit(child, style)
-            if child.tail:
-                append(child.tail, style)
-
-    def append(value: str, style: dict[str, Any]) -> None:
-        nonlocal cursor
-        if not value:
-            return
-        start = cursor
-        cursor += len(value)
-        entry: dict[str, Any] = {"start": start, "end": cursor, "text": value}
-        entry.update(style)
-        previous = runs[-1] if runs else None
-        comparable = {key: value for key, value in entry.items() if key not in {"start", "end", "text"}}
-        previous_comparable = (
-            {key: value for key, value in previous.items() if key not in {"start", "end", "text"}}
-            if previous
-            else None
-        )
-        if previous is not None and comparable == previous_comparable:
-            previous["end"] = entry["end"]
-            previous["text"] += value
-        else:
-            runs.append(entry)
-
-    visit(element, {})
-    return {"source_text": text, "ranges": runs, "alignment": _style_value(element.get("style"), "text-align")}
-
-
 def snippet_descriptions(root: etree._Element) -> list[dict[str, Any]]:
     wrap = page_wrap(root)
     occurrences: dict[str, int] = {}
@@ -400,17 +326,15 @@ def snippet_descriptions(root: etree._Element) -> list[dict[str, Any]]:
             if isinstance(node.tag, str) and node.tag.casefold() in _TEXT_TAGS and not _hidden(node)
         ]
         for field_index, element in enumerate(text_nodes):
-            value = _element_text(element).strip()
-            if not value:
+            value = serialize_inner_html(element)
+            if not value.strip():
                 continue
-            formatting = _inline_runs(element)
             text_fields.append(
                 {
                     "id": f"text_{len(text_fields)}",
                     "dom_index": field_index,
                     "tag": element.tag.casefold(),
                     "value": value,
-                    "formatting": formatting,
                 }
             )
 
@@ -861,79 +785,34 @@ def insert_snippet_element(
     return source, matches.index(source)
 
 
-def _replace_contents(element: etree._Element, text: str) -> None:
+def _replace_contents(element: etree._Element, fragment: etree._Element) -> None:
     for child in list(element):
         element.remove(child)
-    element.text = text
+    element.text = fragment.text
+    for child in list(fragment):
+        fragment.remove(child)
+        element.append(child)
 
 
 def _safe_web_url(value: Any) -> str:
     url = str(value).strip()
-    if not url or re.match(r"(?i)^(javascript|data|file):", url):
-        raise WebsiteApiError("URLs must not use javascript, data, or file schemes")
+    if not url or re.search(r"[\x00-\x1f\x7f]", url):
+        raise WebsiteApiError("URLs must be non-empty and must not contain control characters")
+    try:
+        scheme = urlsplit(url).scheme.casefold()
+    except ValueError as exc:
+        raise WebsiteApiError("URL is malformed") from exc
+    if scheme in {"javascript", "data", "file", "vbscript"}:
+        raise WebsiteApiError("URLs must not use executable or local-resource schemes")
     return url
 
 
-def _styled_fragment(run: dict[str, Any], text: str) -> etree._Element:
-    node = etree.Element("span")
-    styles = []
-    if run.get("color"):
-        styles.append(f"color: {run['color']}")
-    if run.get("background_color"):
-        styles.append(f"background-color: {run['background_color']}")
-    if run.get("underline"):
-        styles.append("text-decoration: underline")
-    if styles:
-        node.set("style", "; ".join(styles))
-    classes = []
-    if run.get("highlight"):
-        classes.append(f"o_text_highlight_{str(run['highlight']).replace('-', '_')}")
-    if run.get("animate"):
-        classes.append("o_animated_text")
-    if classes:
-        node.set("class", " ".join(classes))
-
-    text_node = node
-    if run.get("strikethrough"):
-        text_node = etree.SubElement(text_node, "s")
-    if run.get("italic"):
-        text_node = etree.SubElement(text_node, "em")
-    if run.get("bold"):
-        text_node = etree.SubElement(text_node, "strong")
-    text_node.text = text
-
-    root: etree._Element = node
-    if run.get("link"):
-        root = etree.Element("a", href=_safe_web_url(run["link"]))
-        root.append(node)
-    if root.tag == "span" and len(root.attrib) == 0 and len(root) == 0:
-        root = etree.Element("span")
-        root.text = text
-    return root
-
-
-def _apply_inline_html(element: etree._Element, text: str, ranges: list[dict[str, Any]]) -> None:
-    for child in list(element):
-        element.remove(child)
-    element.text = None
-    cursor = 0
-    for run in sorted(ranges, key=lambda value: (int(value["start"]), int(value["end"]))):
-        start = int(run["start"])
-        end = int(run["end"])
-        if start < cursor or start < 0 or end <= start or end > len(text):
-            raise WebsiteApiError("inline formatting ranges overlap or are invalid")
-        if start > cursor:
-            if len(element):
-                element[-1].tail = (element[-1].tail or "") + text[cursor:start]
-            else:
-                element.text = (element.text or "") + text[cursor:start]
-        element.append(_styled_fragment(run, text[start:end]))
-        cursor = end
-    if cursor < len(text):
-        if len(element):
-            element[-1].tail = (element[-1].tail or "") + text[cursor:]
-        else:
-            element.text = (element.text or "") + text
+def _safe_inline_html_url(value: str) -> str:
+    url = _safe_web_url(value)
+    scheme = urlsplit(url).scheme.casefold()
+    if scheme and scheme not in {"http", "https", "mailto", "tel"}:
+        raise WebsiteApiError("Inline HTML links must use HTTP(S), mailto, tel, or a relative URL")
+    return url
 
 
 def edit_snippet_elements(
@@ -959,8 +838,8 @@ def edit_snippet_elements(
     if unknown_text:
         raise WebsiteApiError(f"unknown text field(s): {sorted(unknown_text)}")
     for field_id, value in (texts or {}).items():
-        parsed = parse_inline_markdown(str(value))
-        _apply_inline_html(text_elements[field_id], parsed["text"], parsed["ranges"])
+        fragment = parse_inline_html(value, _safe_inline_html_url)
+        _replace_contents(text_elements[field_id], fragment)
 
     link_nodes = snippet.xpath(".//a[@href]")
     current_links = {
