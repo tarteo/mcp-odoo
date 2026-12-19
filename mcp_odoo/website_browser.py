@@ -63,9 +63,9 @@ class WebsiteBrowser:
                 "Playwright is required for snippet tools; install project requirements"
             ) from exc
 
-        if not self.instance.web_password:
+        if not self.instance.password:
             raise WebsiteBrowserError(
-                "web_password is required in config.yaml for browser-based website tools"
+                "password is required in config.yaml for browser-based website tools"
             )
 
         self._playwright = sync_playwright().start()
@@ -123,7 +123,7 @@ class WebsiteBrowser:
             if database_select.count():
                 database_select.select_option(self.database)
             self.page.locator('input[name="login"]').fill(self.instance.username)
-            self.page.locator('input[name="password"]').fill(self.instance.web_password)
+            self.page.locator('input[name="password"]').fill(self.instance.password)
             self.page.get_by_role("button", name="Log in", exact=True).click()
             self.page.wait_for_timeout(1500)
 
@@ -132,7 +132,7 @@ class WebsiteBrowser:
             detail = alert.inner_text().strip() if alert.count() else ""
             raise WebsiteBrowserError(
                 "Odoo website login failed"
-                + (f": {detail}" if detail else "; check web_password and user access")
+                + (f": {detail}" if detail else "; check password and user access")
             )
 
     def open_editor(self, website_id: int, page_url: str = "/") -> None:

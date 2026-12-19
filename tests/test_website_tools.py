@@ -49,20 +49,20 @@ class WebsiteToolRegistryTests(unittest.TestCase):
         self.assertTrue(expected.isdisjoint(tools_for_version(BUILTIN_TOOLS, "19.0")))
         self.assertTrue(expected.isdisjoint(tools_for_version(BUILTIN_TOOLS, "20.0")))
 
-    def test_web_password_is_optional_and_not_public_config(self) -> None:
+    def test_password_is_optional_and_not_public_config(self) -> None:
         config = parse_config(
             {
                 "url": "https://odoo.example.com",
                 "database": "main",
                 "username": "editor",
                 "api_key": "api-secret",
-                "web_password": "browser-secret",
+                "password": "browser-secret",
                 "version": "18.0",
                 "whitelist": [],
             },
             Path("/tmp/config.yaml"),
         )
-        self.assertEqual(config.instance.web_password, "browser-secret")
+        self.assertEqual(config.instance.password, "browser-secret")
         with patch("mcp_odoo.tools.common._cfg", return_value=config):
             info = config_info()
         self.assertNotIn("browser-secret", repr(info))
