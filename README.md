@@ -163,7 +163,7 @@ Enable only the website tools needed for the MCP client. Website screenshot, sni
 - `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, and `optimize_seo`
 - `list_theme_options`, `set_theme_options`, and `switch_theme`
 
-Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, inline toolbar commands, media and link controls, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs and reports current inline formatting ranges, while existing snippets are addressed by technical snippet key and zero-based occurrence on the page.
+Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, inline toolbar commands, media and link controls, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs and reports current inline formatting ranges. In addition to normal page blocks, it returns the synthetic `o_header` region and one `o_mega_menu_<id>` region per editable mega menu, with `region`, menu ID, and menu label metadata. Use those keys with `list_customize_options`, `apply_customize_options`, and `edit_snippet`. Header selection exposes Odoo's live header template and component controls; mega-menu selection exposes the menu's layout controls and editable contents. Normal snippets use their technical key and zero-based occurrence. Header and mega-menu regions are not removable blocks; use the menu tools to remove or convert a menu.
 
 `insert_snippet` and `edit_snippet` accept separate `content` and `content_markdown` mappings. `content` remains literal text. Restricted `content_markdown` supports partial `**bold**`, `*italic*`, `~~strikethrough~~`, and `[label](URL)` without rendering or storing user-supplied HTML. For example, `{"content_markdown":{"text_0":"Welcome to **my company**"}}` selects only `my company` and invokes Odoo's Bold control. Escaped Markdown punctuation remains literal. A field cannot be present in both mappings.
 
@@ -179,10 +179,10 @@ For a typical edit:
 2. `list_pages` to obtain `page_id` and `page_url`.
 3. `list_snippets` to select a snippet key; grouped snippets such as `s_instagram_page` and `s_company_team_detail` include their group.
 4. `list_customize_options` for the snippet's live Odoo UI options.
-5. `insert_snippet`; use `before`, `after`, or `inside` with `target_snippet` for a semantic placement. Odoo exposes only legal `data-drop-near` / `data-drop-in` zones and rejects illegal placement.
-6. `list_page_snippets` to discover text, link, image, and repeatable-item IDs.
-7. `edit_snippet` to change those fields with literal text, Markdown, or semantic formatting, or use Odoo's duplicate/remove controls for repeated entries.
-8. `screenshot_page` with a responsive viewport or semantic snippet target to inspect the rendered result.
+5. `insert_snippet`; use `before`, `after`, or `inside` with `target_snippet` for semantic placement. `o_header` and `o_mega_menu_<id>` can be used as anchors when Odoo exposes a legal `data-drop-near` / `data-drop-in` zone there; otherwise insertion is rejected.
+6. `list_page_snippets` to discover page blocks plus the `o_header` and `o_mega_menu_<id>` regions, including text, link, image, and repeatable-item IDs.
+7. `list_customize_options` with `o_header` or a mega-menu region key to inspect its live Odoo controls; `apply_customize_options` or `edit_snippet` can then switch the header template, toggle header elements, adjust mega-menu layout, or edit its fields. `edit_snippet` supports literal text, Markdown, semantic formatting, links, images, and repeatable-item controls.
+8. `screenshot_page` with a responsive viewport, semantic snippet target, or `mega_menu_id` to inspect the rendered result.
 
 Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon.
 

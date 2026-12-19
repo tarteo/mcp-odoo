@@ -25,6 +25,9 @@ class WebsiteBrowserError(RuntimeError):
 
 
 _TEXT_SELECTOR = "h1,h2,h3,h4,h5,h6,p,li,dt,dd,blockquote,figcaption,button,a[href]"
+_HEADER_SNIPPET = "o_header"
+_MEGA_MENU_SNIPPET_PREFIX = "o_mega_menu_"
+_DATA_SNIPPET_SELECTOR = "#wrap [data-snippet], #wrapwrap > header [data-snippet]"
 _OPTION_TAGS = (
     "we-input,we-select,we-colorpicker,we-fontfamilypicker,we-button-group,"
     "we-checkbox,we-range,we-urlpicker,we-datetimepicker,we-datepicker,we-gpspicker,"
@@ -407,10 +410,29 @@ class WebsiteBrowser:
         return self.frame.evaluate(
             f"""() => {{
                 const textSelector = {json.dumps(_TEXT_SELECTOR)};
-                const roots = [...document.querySelectorAll('#wrap [data-snippet]')];
+                const headerKey = {json.dumps(_HEADER_SNIPPET)};
+                const megaPrefix = {json.dumps(_MEGA_MENU_SNIPPET_PREFIX)};
+                const header = document.querySelector('#wrapwrap > header#top') ||
+                    document.querySelector('#wrapwrap > header');
+                const megaRoots = [...document.querySelectorAll(
+                    '#wrapwrap > header .o_mega_menu[data-oe-model="website.menu"][data-oe-id]'
+                )];
+                const regularRoots = [...document.querySelectorAll({json.dumps(_DATA_SNIPPET_SELECTOR)})];
+                const roots = [...new Set([header, ...megaRoots, ...regularRoots].filter(Boolean))]
+                    .sort((left, right) => {{
+                        if (left === right) return 0;
+                        const position = left.compareDocumentPosition(right);
+                        if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+                        if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+                        return 0;
+                    }});
                 const occurrences = {{}};
-                const visible = el => !!el && !el.closest('[hidden],.d-none') &&
-                    (el.getClientRects().length || getComputedStyle(el).display !== 'none');
+                const visible = el => {{
+                    if (!el || el.closest('[hidden],.d-none')) return false;
+                    if (getComputedStyle(el).display === 'none') return false;
+                    if (el.closest('.o_mega_menu')) return true;
+                    return !!el.getClientRects().length;
+                }};
                 const inlineRuns = element => {{
                     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
                     const runs = [];
@@ -455,46 +477,52 @@ class WebsiteBrowser:
                     }}
                     return runs.map(({{_key, ...run}}) => run);
                 }};
-                const repeatable = root => {{
+                return roots.map((root, pageIndex) => {{
+                    const isHeader = root === header;
+                    const isMegaMenu = root.classList.contains('o_mega_menu');
+                    const megaMenu = isMegaMenu ? root : root.closest('.o_mega_menu');
+                    const megaMenuId = Number(megaMenu?.dataset.oeId) || null;
+                    const key = isHeader ? headerKey : (isMegaMenu ?
+                        `${{megaPrefix}}${{megaMenuId}}` : root.dataset.snippet);
+                    const occurrence = occurrences[key] || 0;
+                    occurrences[key] = occurrence + 1;
+                    const belongsToRegion = el => !isHeader || !el.closest('.o_mega_menu');
+                    const visibleInRegion = el => belongsToRegion(el) && visible(el);
                     const groups = new Map();
                     for (const el of root.querySelectorAll('[data-name]')) {{
-                        if (!visible(el)) continue;
-                        const key = `${{el.parentElement?.dataset?.mcpParent || ''}}|${{el.dataset.name}}`;
+                        if (!visibleInRegion(el)) continue;
                         const parent = el.parentElement;
-                        const siblings = [...parent.children].filter(x => x.dataset.name === el.dataset.name && visible(x));
+                        const siblings = [...parent.children].filter(
+                            x => x.dataset.name === el.dataset.name && visibleInRegion(x)
+                        );
                         if (siblings.length > 1) {{
                             const current = groups.get(parent) || new Map();
                             current.set(el.dataset.name, siblings);
                             groups.set(parent, current);
                         }}
                     }}
-                    const all = [];
+                    const items = [];
                     const allNamed = [...root.querySelectorAll('[data-name]')];
                     let itemIndex = 0;
                     for (const names of groups.values()) {{
                         for (const siblings of names.values()) {{
                             for (const el of siblings) {{
-                                all.push({{
+                                items.push({{
                                     id: `item_${{itemIndex++}}`, name: el.dataset.name,
                                     dom_index: allNamed.indexOf(el), node: el,
                                 }});
                             }}
                         }}
                     }}
-                    return all;
-                }};
-                return roots.map((root, pageIndex) => {{
-                    const key = root.dataset.snippet;
-                    const occurrence = occurrences[key] || 0;
-                    occurrences[key] = occurrence + 1;
-                    const items = repeatable(root);
-                    const itemFor = node => items.find(item => item.node === node || item.node.contains(node))?.id || null;
+                    const itemFor = node => items.find(
+                        item => item.node === node || item.node.contains(node)
+                    )?.id || null;
                     const allText = [...root.querySelectorAll(textSelector)];
                     let textIndex = 0;
                     const text = [];
                     for (let domIndex = 0; domIndex < allText.length; domIndex++) {{
                         const el = allText[domIndex];
-                        if (!visible(el) || !el.innerText.trim()) continue;
+                        if (!visibleInRegion(el) || !el.innerText.trim()) continue;
                         if (el.closest('.o_not_editable') && !el.isContentEditable) continue;
                         const computed = getComputedStyle(el);
                         text.push({{
@@ -512,21 +540,38 @@ class WebsiteBrowser:
                         }});
                     }}
                     const allLinks = [...root.querySelectorAll('a[href]')];
-                    const links = allLinks.map((el, domIndex) => ({{
-                        id: `link_${{domIndex}}`, dom_index: domIndex,
-                        label: (el.innerText || el.getAttribute('aria-label') || '').trim(),
-                        value: el.getAttribute('href') || '',
-                        item_id: itemFor(el),
-                    }}));
+                    const links = [];
+                    let linkIndex = 0;
+                    allLinks.forEach((el, domIndex) => {{
+                        if (!visibleInRegion(el)) return;
+                        links.push({{
+                            id: `link_${{linkIndex++}}`, dom_index: domIndex,
+                            label: (el.innerText || el.getAttribute('aria-label') || '').trim(),
+                            value: el.getAttribute('href') || '', item_id: itemFor(el),
+                        }});
+                    }});
                     const allImages = [...root.querySelectorAll('img')];
-                    const images = allImages.map((el, domIndex) => ({{
-                        id: `image_${{domIndex}}`, dom_index: domIndex,
-                        value: el.getAttribute('src') || '', alt: el.getAttribute('alt') || '',
-                        item_id: itemFor(el),
-                    }}));
+                    const images = [];
+                    let imageIndex = 0;
+                    allImages.forEach((el, domIndex) => {{
+                        if (!visibleInRegion(el)) return;
+                        images.push({{
+                            id: `image_${{imageIndex++}}`, dom_index: domIndex,
+                            value: el.getAttribute('src') || '', alt: el.getAttribute('alt') || '',
+                            item_id: itemFor(el),
+                        }});
+                    }});
+                    const region = megaMenu ? 'mega_menu' : (header?.contains(root) ? 'header' : 'page');
+                    const menuToggle = megaMenu?.parentElement?.querySelector(
+                        ':scope > a.o_mega_menu_toggle'
+                    );
                     return {{
-                        key, name: root.dataset.name || key, occurrence, page_index: pageIndex,
-                        top_level: root.parentElement?.id === 'wrap',
+                        key,
+                        name: isHeader ? 'Header' : (isMegaMenu ? 'Mega Menu' : (root.dataset.name || key)),
+                        occurrence, page_index: pageIndex, region,
+                        mega_menu_id: megaMenuId,
+                        mega_menu_name: (menuToggle?.innerText || '').trim() || null,
+                        top_level: isHeader || isMegaMenu || root.parentElement?.id === 'wrap',
                         text_fields: text, links, images,
                         repeatable_items: items.map(item => ({{
                             id: item.id, name: item.name, dom_index: item.dom_index,
@@ -536,22 +581,73 @@ class WebsiteBrowser:
             }}"""
         )
 
+    @staticmethod
+    def _mega_menu_id(snippet: str) -> int | None:
+        if not snippet.startswith(_MEGA_MENU_SNIPPET_PREFIX):
+            return None
+        raw = snippet.removeprefix(_MEGA_MENU_SNIPPET_PREFIX)
+        if not raw.isdigit() or int(raw) < 1:
+            raise WebsiteBrowserError(f"invalid mega-menu snippet key {snippet!r}")
+        return int(raw)
+
+    def _open_editor_mega_menu(self, panel) -> None:
+        if panel.is_visible():
+            return
+        toggle = panel.locator("xpath=parent::*").locator(
+            ":scope > a.o_mega_menu_toggle"
+        )
+        if not toggle.count():
+            raise WebsiteBrowserError("the selected mega menu has no visible menu toggle")
+        toggle.first.click(force=True)
+        panel.wait_for(state="visible", timeout=15_000)
+
     def _snippet_root(self, snippet: str, occurrence: int):
         if occurrence < 0:
             raise WebsiteBrowserError("snippet occurrence must not be negative")
+        if self.frame is None:
+            raise WebsiteBrowserError("editor or preview is not open")
         key = _safe_css_attribute(snippet, "snippet")
-        matches = self.frame.locator(f'#wrap [data-snippet="{key}"]')
+        mega_menu_id = self._mega_menu_id(snippet)
+        if snippet == _HEADER_SNIPPET:
+            matches = self.frame.locator("#wrapwrap > header#top, #wrapwrap > header")
+        elif mega_menu_id is not None:
+            matches = self.frame.locator(
+                f'.o_mega_menu[data-oe-model="website.menu"][data-oe-id="{mega_menu_id}"]'
+            )
+        else:
+            matches = self.frame.locator(
+                f'#wrap [data-snippet="{key}"], '
+                f'#wrapwrap > header [data-snippet="{key}"]'
+            )
         if occurrence >= matches.count():
             raise WebsiteBrowserError(
                 f"snippet {snippet!r} occurrence {occurrence} was not found on the page"
             )
-        return matches.nth(occurrence)
+        root = matches.nth(occurrence)
+        if mega_menu_id is not None:
+            self._open_editor_mega_menu(root)
+        else:
+            mega_panel = root.locator(
+                'xpath=ancestor-or-self::*['
+                'contains(concat(" ", normalize-space(@class), " "), " o_mega_menu ")'
+                ']'
+            )
+            if mega_panel.count():
+                self._open_editor_mega_menu(mega_panel.first)
+        return root
 
     def _select_snippet(self, snippet: str, occurrence: int):
         root = self._snippet_root(snippet, occurrence)
         root.scroll_into_view_if_needed()
         height = (root.bounding_box() or {}).get("height", 100)
-        root.click(position={"x": 5, "y": min(100, max(5, height - 5))}, force=True)
+        width = (root.bounding_box() or {}).get("width", 100)
+        root.click(
+            position={
+                "x": min(20, max(5, width - 5)),
+                "y": min(100, max(5, height - 5)),
+            },
+            force=True,
+        )
         self.page.wait_for_timeout(800)
         return root
 
@@ -795,15 +891,10 @@ class WebsiteBrowser:
                 return zones.nth(position)
             return zones.last
 
-        key = _safe_css_attribute(target_snippet, "target snippet")
+        _safe_css_attribute(target_snippet, "target snippet")
         if target_occurrence < 0:
             raise WebsiteBrowserError("target snippet occurrence must not be negative")
-        targets = self.frame.locator(f'#wrap [data-snippet="{key}"]')
-        if target_occurrence >= targets.count():
-            raise WebsiteBrowserError(
-                f"target snippet {target_snippet!r} occurrence {target_occurrence} was not found"
-            )
-        target = targets.nth(target_occurrence)
+        target = self._snippet_root(target_snippet, target_occurrence)
         handle = target.element_handle()
         zone_index = self.frame.evaluate(
             """({handle, placement}) => {
@@ -824,6 +915,11 @@ class WebsiteBrowser:
         return self.frame.locator(".oe_drop_zone:not(.oe_drop_zone_danger)").nth(zone_index), target, handle
 
     def _drag_to_zone(self, source, target_snippet: str | None, target_occurrence: int, placement: str, position: int | None):
+        if target_snippet is not None:
+            # Mega menus and offscreen header regions must be opened before the
+            # pointer begins dragging; clicking a toggle mid-drag cancels Odoo's
+            # drag session.
+            self._snippet_root(target_snippet, target_occurrence)
         source.scroll_into_view_if_needed()
         source_box = source.bounding_box()
         if not source_box:
@@ -930,8 +1026,9 @@ class WebsiteBrowser:
                     if (placement === 'after') inserted = handle.nextElementSibling;
                     if (placement === 'inside') inserted = handle.lastElementChild;
                     if (!inserted) return -1;
-                    const roots = [...document.querySelectorAll('#wrap [data-snippet]')]
-                        .filter(el => el.dataset.snippet === snippet);
+                    const roots = [...document.querySelectorAll(
+                        '#wrap [data-snippet], #wrapwrap > header [data-snippet]'
+                    )].filter(el => el.dataset.snippet === snippet);
                     return roots.indexOf(inserted);
                 }""",
                 {"handle": target_handle, "placement": placement, "snippet": snippet},
@@ -976,8 +1073,10 @@ class WebsiteBrowser:
         return {"snippet": snippet, "occurrence": occurrence, "saved": True}
 
     def _snippet_count(self, snippet: str) -> int:
+        key = _safe_css_attribute(snippet, "snippet")
         return self.frame.locator(
-            f'#wrap [data-snippet="{_safe_css_attribute(snippet, "snippet")}"]'
+            f'#wrap [data-snippet="{key}"], '
+            f'#wrapwrap > header [data-snippet="{key}"]'
         ).count()
 
     def _edit_current(
@@ -1618,6 +1717,11 @@ class WebsiteBrowser:
         return result
 
     def remove_snippet(self, snippet: str, occurrence: int) -> None:
+        if snippet == _HEADER_SNIPPET or self._mega_menu_id(snippet) is not None:
+            raise WebsiteBrowserError(
+                "header and mega-menu regions cannot be removed as snippets; edit their options "
+                "or use the menu tools"
+            )
         self._select_snippet(snippet, occurrence)
         remove_buttons = self.page.locator("we-button.oe_snippet_remove:visible")
         if not remove_buttons.count():

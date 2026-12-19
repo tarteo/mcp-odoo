@@ -443,7 +443,7 @@ def list_page_snippets(
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
-    """List inserted snippets and their semantic text, link, image, and repeatable-item fields. Do not edit raw page HTML."""
+    """List page blocks, the editable header, and mega menus with semantic field IDs. Do not edit raw HTML."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
@@ -485,7 +485,15 @@ def insert_snippet(
         Literal["append", "before", "after", "inside"],
         Field(description="Placement relative to the page or target snippet."),
     ] = "append",
-    target_snippet: Annotated[str | None, Field(description="Existing snippet key used as a semantic insertion anchor.")] = None,
+    target_snippet: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Existing snippet key or synthetic region key used as a semantic insertion "
+                "anchor; o_header and o_mega_menu_<id> are legal only when Odoo exposes a matching drop zone."
+            ),
+        ),
+    ] = None,
     target_occurrence: SnippetOccurrence = 0,
     position: Annotated[int | None, Field(description="Zero-based legal top-level insertion position; omitted appends.")] = None,
     options: Annotated[
@@ -572,7 +580,15 @@ def insert_snippet(
 @tool_name("edit_snippet")
 @odoo_versions("18.0")
 def edit_snippet(
-    snippet: Annotated[str, Field(description="Snippet technical key from list_page_snippets.")],
+    snippet: Annotated[
+        str,
+        Field(
+            description=(
+                "Technical key from list_page_snippets. Use o_header for the site header or "
+                "the listed o_mega_menu_<id> key for a mega-menu region."
+            ),
+        ),
+    ],
     occurrence: SnippetOccurrence,
     page_id: PageId = None,
     page_url: PageUrl = None,
@@ -593,7 +609,7 @@ def edit_snippet(
     remove_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to remove with Odoo UI controls.")] = None,
     database: Database = None,
 ) -> dict:
-    """Edit a snippet through Odoo typing, inline formatting, media/link dialogs, and option controls."""
+    """Edit a page block, header, or mega menu through Odoo typing, media/link, and option controls."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
@@ -655,7 +671,15 @@ def remove_snippet(
 @tool_name("list_customize_options")
 @odoo_versions("18.0")
 def list_customize_options(
-    snippet: Annotated[str | None, Field(description="Snippet key to inspect. Omit to inspect global theme controls.")] = None,
+    snippet: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Snippet key to inspect. Use o_header for header template/options or an "
+                "o_mega_menu_<id> key from list_page_snippets; omit for global theme controls."
+            ),
+        ),
+    ] = None,
     occurrence: SnippetOccurrence = 0,
     search: Annotated[str | None, Field(description="Filter option ID, label, or section.")] = None,
     page_id: PageId = None,
@@ -686,7 +710,15 @@ def list_customize_options(
 @odoo_versions("18.0")
 def apply_customize_options(
     options: Annotated[dict[str, Any], Field(description="Option IDs and values returned by list_customize_options.")],
-    snippet: Annotated[str | None, Field(description="Snippet key. Omit for global theme controls.")] = None,
+    snippet: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Snippet/region key. Use o_header for header customization or an "
+                "o_mega_menu_<id> key from list_page_snippets; omit for global theme controls."
+            ),
+        ),
+    ] = None,
     occurrence: SnippetOccurrence = 0,
     page_id: PageId = None,
     page_url: PageUrl = None,

@@ -446,6 +446,51 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         url_input.last.dispatch_event.assert_called_once_with("change")
         apply_button.last.click.assert_not_called()
 
+    def test_header_region_uses_website_header_editor_target(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser.frame = MagicMock()
+        matches = browser.frame.locator.return_value
+        matches.count.return_value = 1
+        root = matches.nth.return_value
+        root.locator.return_value.count.return_value = 0
+
+        self.assertIs(browser._snippet_root("o_header", 0), root)
+        browser.frame.locator.assert_called_once_with(
+            "#wrapwrap > header#top, #wrapwrap > header"
+        )
+
+    def test_mega_menu_region_opens_editor_panel_by_menu_id(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser.frame = MagicMock()
+        matches = browser.frame.locator.return_value
+        matches.count.return_value = 1
+        panel = matches.nth.return_value
+        panel.is_visible.return_value = False
+        toggle = panel.locator.return_value.locator.return_value.first
+
+        self.assertIs(browser._snippet_root("o_mega_menu_8", 0), panel)
+        browser.frame.locator.assert_called_once_with(
+            '.o_mega_menu[data-oe-model="website.menu"][data-oe-id="8"]'
+        )
+        panel.locator.assert_called_once_with("xpath=parent::*")
+        toggle.click.assert_called_once_with(force=True)
+        panel.wait_for.assert_called_once_with(state="visible", timeout=15_000)
+
+    def test_mega_menu_region_keys_are_stable_and_validated(self) -> None:
+        self.assertEqual(WebsiteBrowser._mega_menu_id("o_mega_menu_42"), 42)
+        self.assertIsNone(WebsiteBrowser._mega_menu_id("s_text_block"))
+        with self.assertRaisesRegex(WebsiteBrowserError, "invalid mega-menu"):
+            WebsiteBrowser._mega_menu_id("o_mega_menu_not-an-id")
+
+    def test_structural_header_and_mega_menu_regions_cannot_be_removed(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser._select_snippet = MagicMock()
+        with self.assertRaisesRegex(WebsiteBrowserError, "cannot be removed"):
+            browser.remove_snippet("o_header", 0)
+        with self.assertRaisesRegex(WebsiteBrowserError, "cannot be removed"):
+            browser.remove_snippet("o_mega_menu_8", 0)
+        browser._select_snippet.assert_not_called()
+
     def test_open_mega_menu_waits_for_visible_panel(self) -> None:
         browser = object.__new__(WebsiteBrowser)
         browser.page = MagicMock()
