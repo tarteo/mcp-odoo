@@ -4,8 +4,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
+from odooly.exceptions import Error as OdoolyError, ServerError as OdoolyServerError
+from odooly.service import Json2 as OdoolyJson2
+
 from mcp_odoo.config import ALWAYS_AVAILABLE_TOOLS, ConfigError, parse_config
-from mcp_odoo.odoo_client import Json2Adapter, LegacyRpcAdapter, OdooError, adapter_for
+from mcp_odoo.odoo_client import OdooClient, OdooError, clear_client_cache
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.server import (
     archive_records,
@@ -22,6 +25,7 @@ from mcp_odoo.server import (
 
 class ServerTests(unittest.TestCase):
     def setUp(self) -> None:
+        clear_client_cache()
         self.instance = {
             "url": "https://odoo.example.com",
             "database": "main",
@@ -83,21 +87,17 @@ class ServerTests(unittest.TestCase):
                 "partner_ids": [[6, 0, [8]]],
             }
         ]
-        common = MagicMock()
-        common.__enter__.return_value.authenticate.return_value = 1
-        objects = MagicMock()
-        objects.__enter__.return_value.execute_kw.return_value = [12]
+        fake_client = MagicMock()
+        fake_client.env.context = {}
+        fake_client.env._execute_kw.return_value = [12]
 
-        with patch(
-            "mcp_odoo.odoo_client.xmlrpc.client.ServerProxy",
-            side_effect=[common, objects],
-        ):
+        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=fake_client):
             result = tool.fn(vals_list=vals_list)
 
         self.assertEqual(result, 12)
         self.assertEqual(
-            objects.__enter__.return_value.execute_kw.call_args.args[4:],
-            ("create", [vals_list], {}),
+            fake_client.env._execute_kw.call_args.args,
+            ("portal.share", "create", [vals_list], {}),
         )
 
     def test_project_task_create_and_write_tools_dispatch_registry_parameters(self) -> None:
@@ -360,173 +360,162 @@ class ServerTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "resource access requires 'read_record'"):
             record_resource("res.partner", "7")
 
-    def test_json2_maps_rpc_arguments_to_http_request(self) -> None:
-        instance = self.config().instance
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"[{\"id\": 7}]"
+    def test_odooly_client_uses_json2_api_key_for_odoo_19_and_20(self) -> None:
+        instance = self.config(version="20.0").instance
+        fake_client = MagicMock()
+        fake_client.env.context = {"lang": "en_US"}
+        json2_exec = MagicMock(spec=OdoolyJson2, return_value=[{"id": 7}])
+        fake_client.env._execute_kw = json2_exec
 
-        with patch("mcp_odoo.odoo_client.urlopen", return_value=response) as open_url:
-            result = Json2Adapter(instance).call(
+        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=fake_client) as ctor:
+            result = OdooClient(instance).call(
                 "res.partner",
                 "search_read",
                 [[]],
                 {"fields": ["name"], "limit": 4},
             )
 
-        request = open_url.call_args.args[0]
         self.assertEqual(result, [{"id": 7}])
-        self.assertEqual(
-            request.full_url,
-            "https://odoo.example.com/json/2/res.partner/search_read",
+        ctor.assert_called_once_with(
+            "https://odoo.example.com",
+            db="main",
+            user="mcp-user",
+            api_key="secret",
         )
         self.assertEqual(
-            json.loads(request.data),
-            {"domain": [], "fields": ["name"], "limit": 4},
+            json2_exec.call_args.args,
+            (
+                "res.partner",
+                "search_read",
+                [[]],
+                {"fields": ["name"], "limit": 4, "context": {"lang": "en_US"}},
+            ),
         )
-        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
-        self.assertEqual(request.get_header("X-odoo-database"), "main")
 
-    def test_json2_uses_request_database_when_configured_database_is_absent(self) -> None:
+    def test_odooly_client_uses_request_database_when_configured_database_is_absent(self) -> None:
         values = dict(self.instance)
         values.pop("database")
         instance = parse_config(values, Path("/tmp/config.yaml")).instance
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"[]"
+        fake_client = MagicMock()
+        fake_client.env.context = {}
+        fake_client.env._execute_kw.return_value = []
 
-        with patch("mcp_odoo.odoo_client.urlopen", return_value=response) as open_url:
-            Json2Adapter(instance).call(
-                "res.partner", "search", [[]], {}, database="development"
-            )
+        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=fake_client) as ctor:
+            OdooClient(instance).call("res.partner", "search", [[]], {}, database="development")
 
-        request = open_url.call_args.args[0]
-        self.assertEqual(request.get_header("X-odoo-database"), "development")
+        self.assertEqual(ctor.call_args.kwargs["db"], "development")
 
-    def test_json2_requires_database_when_config_has_no_default(self) -> None:
+    def test_odooly_client_requires_database_when_config_has_no_default(self) -> None:
         values = dict(self.instance)
         values.pop("database")
         instance = parse_config(values, Path("/tmp/config.yaml")).instance
 
         with self.assertRaisesRegex(OdooError, "database is required"):
-            Json2Adapter(instance).call("res.partner", "search", [[]], {})
+            OdooClient(instance).call("res.partner", "search", [[]], {})
 
-    def test_json2_exec_posts_ids_and_named_parameters_for_arbitrary_method(self) -> None:
-        instance = self.config().instance
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"true"
+    def test_odooly_client_json2_public_call_keeps_ids_and_params_named(self) -> None:
+        instance = self.config(version="20.0").instance
+        fake_client = MagicMock()
+        fake_client.env.context = {}
+        json2_exec = MagicMock(spec=OdoolyJson2, return_value=[12])
+        fake_client.env._execute_kw = json2_exec
+        vals_list = [{"res_model": "project.task", "res_id": 42, "partner_ids": [[6, 0, [8]]]}]
 
-        with patch("mcp_odoo.odoo_client.urlopen", return_value=response) as open_url:
-            result = Json2Adapter(instance).call_public(
+        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=fake_client):
+            result = OdooClient(instance).call_public(
+                "portal.share",
+                "create",
+                None,
+                {"vals_list": vals_list},
+                positional_parameters=("vals_list",),
+            )
+            action = OdooClient(instance).call_public(
                 "sale.order", "action_confirm", [7], {"context": {"lang": "en_US"}}
             )
 
-        request = open_url.call_args.args[0]
-        self.assertIs(result, True)
-        self.assertEqual(json.loads(request.data), {"ids": [7], "context": {"lang": "en_US"}})
-        self.assertTrue(request.full_url.endswith("/json/2/sale.order/action_confirm"))
-
-    def test_json2_arbitrary_calls_require_named_parameters(self) -> None:
-        with self.assertRaisesRegex(OdooError, "requires named parameters"):
-            Json2Adapter(self.config().instance).call("sale.order", "custom_method", [[7]], {})
-
-    def test_legacy_create_unwraps_single_record_id(self) -> None:
-        instance = self.config(version="18.0").instance
-        common = MagicMock()
-        common.__enter__.return_value.authenticate.return_value = 1
-        objects = MagicMock()
-        objects.__enter__.return_value.execute_kw.return_value = [7]
-
-        with patch("mcp_odoo.odoo_client.xmlrpc.client.ServerProxy", side_effect=[common, objects]):
-            result = LegacyRpcAdapter(instance).call("res.partner", "create", [[{"name": "Example"}]], {})
-
-        self.assertEqual(result, 7)
-
-    def test_legacy_public_create_passes_declared_values_positionally(self) -> None:
-        instance = self.config(version="18.0").instance
-        common = MagicMock()
-        common.__enter__.return_value.authenticate.return_value = 1
-        objects = MagicMock()
-        objects.__enter__.return_value.execute_kw.return_value = [12]
-        vals_list = [{"res_model": "project.task", "res_id": 42, "partner_ids": [[6, 0, [8]]]}]
-
-        with patch("mcp_odoo.odoo_client.xmlrpc.client.ServerProxy", side_effect=[common, objects]):
-            result = LegacyRpcAdapter(instance).call_public(
-                "portal.share",
-                "create",
-                None,
-                {"vals_list": vals_list},
-                positional_parameters=("vals_list",),
-            )
-
         self.assertEqual(result, 12)
-        execute_kw = objects.__enter__.return_value.execute_kw
+        self.assertEqual(action, [12])
         self.assertEqual(
-            execute_kw.call_args.args[4:],
-            ("create", [vals_list], {}),
+            json2_exec.call_args_list[0].args,
+            ("portal.share", "create", [], {"vals_list": vals_list}),
+        )
+        self.assertEqual(
+            json2_exec.call_args_list[1].args,
+            ("sale.order", "action_confirm", [], {"ids": [7], "context": {"lang": "en_US"}}),
         )
 
-    def test_json2_public_create_keeps_values_named(self) -> None:
-        instance = self.config().instance
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"[12]"
-        vals_list = [{"res_model": "project.task", "res_id": 42, "partner_ids": [[6, 0, [8]]]}]
+    def test_odooly_client_odoo_18_tries_web_then_falls_back_to_jsonrpc(self) -> None:
+        instance = self.config(version="18.0").instance
+        fake_client = MagicMock()
+        fake_client.env.context = {}
+        fake_client.env._execute_kw.return_value = [7]
 
-        with patch("mcp_odoo.odoo_client.urlopen", return_value=response) as open_url:
-            result = Json2Adapter(instance).call_public(
-                "portal.share",
-                "create",
-                None,
-                {"vals_list": vals_list},
-                positional_parameters=("vals_list",),
+        with patch(
+            "mcp_odoo.odoo_client._HeadlessOdoolyClient",
+            side_effect=[OdoolyError("Invalid username or password"), fake_client],
+        ) as ctor:
+            result = OdooClient(instance).call(
+                "res.partner", "create", [[{"name": "Example"}]], {}
             )
 
-        self.assertEqual(result, 12)
-        request = open_url.call_args.args[0]
-        self.assertEqual(json.loads(request.data), {"vals_list": vals_list})
+        self.assertEqual(result, 7)
+        self.assertEqual(ctor.call_count, 2)
+        self.assertEqual(ctor.call_args_list[0].args, ("https://odoo.example.com",))
+        self.assertEqual(ctor.call_args_list[0].kwargs["password"], "secret")
+        self.assertEqual(ctor.call_args_list[1].args, ("https://odoo.example.com/jsonrpc",))
+        self.assertEqual(ctor.call_args_list[1].kwargs["api_key"], "secret")
 
-    def test_legacy_exec_passes_record_ids_as_the_recordset(self) -> None:
-        instance = self.config(version="18.0").instance
-        common = MagicMock()
-        common.__enter__.return_value.authenticate.return_value = 1
-        objects = MagicMock()
-        objects.__enter__.return_value.execute_kw.return_value = True
+    def test_odooly_client_supports_password_and_session_id_and_retries_expired_session(self) -> None:
+        pw_instance = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "username": "admin",
+                "password": "pw",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        ).instance
+        stale_client = MagicMock()
+        stale_client.env.context = {}
+        stale_client.env._execute_kw.side_effect = OdoolyServerError(
+            {"message": "Odoo Session Expired", "data": {"name": "odoo.http.SessionExpiredException"}}
+        )
+        fresh_client = MagicMock()
+        fresh_client.env.context = {}
+        fresh_client.env._execute_kw.return_value = True
 
-        with patch("mcp_odoo.odoo_client.xmlrpc.client.ServerProxy", side_effect=[common, objects]):
-            result = LegacyRpcAdapter(instance).call_public(
+        with patch(
+            "mcp_odoo.odoo_client._HeadlessOdoolyClient",
+            side_effect=[stale_client, fresh_client],
+        ) as ctor:
+            result = OdooClient(pw_instance).call_public(
                 "sale.order", "action_confirm", [7, 8], {"context": {"lang": "en_US"}}
             )
 
         self.assertIs(result, True)
-        execute_kw = objects.__enter__.return_value.execute_kw
+        self.assertEqual(ctor.call_count, 2)
+        self.assertEqual(ctor.call_args_list[0].kwargs["password"], "pw")
         self.assertEqual(
-            execute_kw.call_args.args[4:],
-            ("action_confirm", [[7, 8]], {"context": {"lang": "en_US"}}),
+            fresh_client.env._execute_kw.call_args.args,
+            ("sale.order", "action_confirm", [[7, 8]], {"context": {"lang": "en_US"}}),
         )
 
-    def test_legacy_rpc_uses_request_database_for_authentication_and_calls(self) -> None:
-        instance = self.config(version="18.0").instance
-        common = MagicMock()
-        common.__enter__.return_value.authenticate.return_value = 1
-        objects = MagicMock()
-        objects.__enter__.return_value.execute_kw.return_value = True
-
-        with patch("mcp_odoo.odoo_client.xmlrpc.client.ServerProxy", side_effect=[common, objects]):
-            result = LegacyRpcAdapter(instance).call(
-                "res.partner", "search", [[]], {}, database="development"
-            )
-
-        self.assertIs(result, True)
-        self.assertEqual(
-            common.__enter__.return_value.authenticate.call_args.args[0],
-            "development",
-        )
-        self.assertEqual(
-            objects.__enter__.return_value.execute_kw.call_args.args[0],
-            "development",
-        )
-
-    def test_adapter_uses_the_configured_odoo_version(self) -> None:
-        self.assertIsInstance(adapter_for(self.config().instance), Json2Adapter)
-        self.assertIsInstance(adapter_for(self.config(version="18.0").instance), LegacyRpcAdapter)
+        clear_client_cache()
+        sid_instance = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "session_id": "sess_xyz",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        ).instance
+        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=fresh_client) as ctor:
+            OdooClient(sid_instance).call("res.partner", "search", [[]], {})
+        self.assertEqual(ctor.call_args.kwargs["session_id"], "sess_xyz")
 
 
 if __name__ == "__main__":

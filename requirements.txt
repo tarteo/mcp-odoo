@@ -1,5 +1,6 @@
 mcp[cli]<2
 cssselect>=1.2,<2
 lxml>=5,<7
+odooly>=3,<4
 PyYAML
 pydantic>=2,<3

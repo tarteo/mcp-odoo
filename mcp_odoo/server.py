@@ -8,7 +8,7 @@ from pydantic import Field
 from mcp.server.fastmcp import FastMCP
 
 from .config import ALWAYS_AVAILABLE_TOOLS, WHITELISTABLE_TOOLS, Config, ConfigError, load_config
-from .odoo_client import OdooClient
+from .odoo_client import OdooClient, clear_client_cache
 from .registry import MethodSpec
 from .tools import tools_for_version
 from .tools.builtins import BUILTIN_TOOLS
@@ -49,6 +49,7 @@ _registered_method_tool_names: set[str] = set()
 def configure(config: Config) -> None:
     global _config
     _config = config
+    clear_client_cache()
     logging.basicConfig(
         stream=sys.stderr,
         level=getattr(logging, config.log_level.upper()),

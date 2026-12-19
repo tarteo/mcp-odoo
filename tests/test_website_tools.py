@@ -1174,28 +1174,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         website_api.edit_snippet_elements(snippet, None, None, None, None, ["text_1"], None)
         self.assertEqual(snippet.xpath(".//blockquote"), [])
 
-    def test_qweb_option_t_foreach_range_and_page_record_single_website_cow(self) -> None:
-        config = parse_config(
-            {
-                "url": "https://odoo.example.com",
-                "database": "main",
-                "username": "editor",
-                "api_key": "secret",
-                "version": "18.0",
-                "whitelist": [],
-            },
-            Path("/tmp/config.yaml"),
-        )
-        api = website_api.WebsiteApi(config.instance, "main", MagicMock())
-        arch = parse_view_arch(
-            '<t><t t-foreach="range(2, 5)" t-as="i">'
-            '<we-input t-attf-data-variable="h#{i}-font-size" t-attf-string="Heading #{i}"/>'
-            '</t></t>'
-        )
-        api._expand_option_t_calls(arch)
-        vars_found = [el.get("data-variable") for el in arch.xpath(".//we-input")]
-        self.assertEqual(vars_found, ["h2-font-size", "h3-font-size", "h4-font-size"])
-
+    def test_page_record_single_website_cow_prefers_website_specific_copy(self) -> None:
         cow_records = [
             {"id": 4, "url": "/", "website_id": [1, "Site A"]},
             {"id": 2, "url": "/", "website_id": False},
@@ -1293,41 +1272,50 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         desc = website_api.snippet_descriptions_from_element(source)
         self.assertEqual(len(desc["images"]), 1)
 
-    def test_qweb_option_t_call_expansion_evaluates_t_set_t_if_and_t_att(self) -> None:
+    def test_render_snippet_catalog_uses_render_public_asset_and_clones_rendered_body(self) -> None:
+        website_api.clear_catalog_cache()
         config = parse_config(
             {
                 "url": "https://odoo.example.com",
                 "database": "main",
                 "username": "editor",
-                "api_key": "secret",
+                "password": "secret",
                 "version": "18.0",
                 "whitelist": [],
             },
             Path("/tmp/config.yaml"),
         )
-        api = website_api.WebsiteApi(config.instance, "main", MagicMock())
-        parent_arch = parse_view_arch(
-            """<t>
-            <t t-set="base_sel" t-value="'section'"/>
-            <t t-call="web_editor.test_callee">
-                <t t-set="selector" t-value="base_sel + ', .col'"/>
-                <t t-set="enabled" t-value="True"/>
-                <t t-set="disabled" t-value="False"/>
-            </t>
-            </t>"""
+        rendered_catalog = (
+            '<snippets>'
+            '<div name="Intro" data-oe-type="snippet" data-o-snippet-group="intro"><section data-snippet="s_snippet_group"/></div>'
+            '<div name="Cover" data-oe-type="snippet" data-o-group="intro">'
+            '<section class="s_cover oe_snippet_body" data-snippet="s_cover"><h1>Hello</h1></section>'
+            '</div>'
+            '<div name="Newsletter" data-oe-type="snippet" data-module-id="99" data-module-display-name="website_mass_mailing" data-o-group="contact_and_forms"><section/></div>'
+            '</snippets>'
+            '<div id="snippet_options">'
+            '<div data-selector="section"><we-button data-select-class="ok">Visible</we-button></div>'
+            '</div>'
         )
-        callee_arch = (
-            '<t><div t-if="enabled" t-att-data-selector="selector">'
-            '<we-button t-if="disabled">Hidden</we-button>'
-            '<we-button data-select-class="ok">Visible</we-button>'
-            "</div></t>"
+        rpc = MagicMock(return_value=rendered_catalog)
+        api = website_api.WebsiteApi(config.instance, "main", rpc)
+        items = api.list_snippets(1)
+        self.assertEqual([i["kind"] for i in items], ["group", "snippet", "module"])
+        self.assertEqual(items[1]["key"], "s_cover")
+        self.assertEqual(items[2]["module"], "website_mass_mailing")
+
+        source = api.snippet_source(1, "s_cover")
+        self.assertEqual(source.get("data-snippet"), "s_cover")
+        self.assertNotIn("oe_snippet_body", source.get("class") or "")
+        self.assertEqual(source.xpath(".//h1")[0].text, "Hello")
+        # Both list_snippets and snippet_source reused the single render_public_asset call
+        rpc.assert_called_once_with(
+            "ir.ui.view",
+            "render_public_asset",
+            ["website.snippets", {}],
+            {"context": {"website_id": 1, "rendering_bundle": True}},
+            "main",
         )
-        with patch.object(api, "_combined_arch", return_value=callee_arch):
-            api._expand_option_t_calls(parent_arch)
-        divs = parent_arch.xpath(".//div[@data-selector]")
-        self.assertEqual(len(divs), 1)
-        self.assertEqual(divs[0].get("data-selector"), "section, .col")
-        self.assertEqual([b.text for b in divs[0].xpath(".//we-button")], ["Visible"])
 
 
 if __name__ == "__main__":

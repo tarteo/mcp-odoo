@@ -78,6 +78,56 @@ whitelist: []
             with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "database"):
                 self.parse({"database": value})
 
+    def test_authentication_accepts_password_or_session_id_and_requires_credential(self) -> None:
+        pw_cfg = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "username": "admin",
+                "password": "secret-password",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        )
+        self.assertEqual(pw_cfg.instance.password, "secret-password")
+        self.assertIsNone(pw_cfg.instance.api_key)
+
+        sid_cfg = parse_config(
+            {
+                "url": "https://odoo.example.com",
+                "database": "main",
+                "session_id": "abc123session",
+                "version": "18.0",
+                "whitelist": [],
+            },
+            Path("/tmp/config.yaml"),
+        )
+        self.assertEqual(sid_cfg.instance.session_id, "abc123session")
+        self.assertIsNone(sid_cfg.instance.username)
+
+        with self.assertRaisesRegex(ConfigError, "api_key, password, or session_id"):
+            parse_config(
+                {
+                    "url": "https://odoo.example.com",
+                    "username": "admin",
+                    "version": "18.0",
+                    "whitelist": [],
+                },
+                Path("/tmp/config.yaml"),
+            )
+
+        with self.assertRaisesRegex(ConfigError, "username"):
+            parse_config(
+                {
+                    "url": "https://odoo.example.com",
+                    "password": "secret",
+                    "version": "18.0",
+                    "whitelist": [],
+                },
+                Path("/tmp/config.yaml"),
+            )
+
     def test_exec_is_an_optional_whitelistable_tool(self) -> None:
         config = self.parse({"whitelist": ["exec"]})
         self.assertEqual(config.whitelist, frozenset({"exec"}))

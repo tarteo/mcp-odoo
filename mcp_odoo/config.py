@@ -30,9 +30,11 @@ class ConfigError(ValueError):
 class InstanceConfig:
     url: str
     database: str | None
-    username: str
-    api_key: str
+    username: str | None
+    api_key: str | None
     version: str
+    password: str | None = None
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,12 +99,23 @@ def parse_config(data: object, path: Path | None = None) -> Config:
             f"expected one of {', '.join(SUPPORTED_VERSIONS)}"
         )
 
+    username = _optional_string(root, "username", "config")
+    api_key = _optional_string(root, "api_key", "config")
+    password = _optional_string(root, "password", "config")
+    session_id = _optional_string(root, "session_id", "config")
+    if not any((api_key, password, session_id)):
+        raise ConfigError("config: provide at least one of api_key, password, or session_id")
+    if not session_id and not username:
+        raise ConfigError("config.username: expected a non-empty string")
+
     instance = InstanceConfig(
         url=url,
         database=_optional_string(root, "database", "config"),
-        username=_required_string(root, "username", "config"),
-        api_key=_required_string(root, "api_key", "config"),
+        username=username,
+        api_key=api_key,
         version=version,
+        password=password,
+        session_id=session_id,
     )
 
     config_file = path or config_path()

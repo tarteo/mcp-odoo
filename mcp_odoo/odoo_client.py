@@ -1,218 +1,59 @@
-import json
+"""Unified Odoo client powered by odooly (Webclient, JSON-2, and JSON-RPC)."""
+
+from __future__ import annotations
+
 import logging
-import xmlrpc.client
-from dataclasses import dataclass
-from http.client import HTTPConnection, HTTPSConnection
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+import threading
+from typing import Any
+
+import odooly
+from odooly.exceptions import Error as OdoolyError, ServerError as OdoolyServerError
+from odooly.service import Json2 as OdoolyJson2
 
 from .config import InstanceConfig
 
 LOGGER = logging.getLogger(__name__)
 RPC_TIMEOUT = 30
 
+_CLIENT_CACHE: dict[tuple[Any, ...], odooly.Client] = {}
+_CLIENT_CACHE_LOCK = threading.Lock()
+
 
 class OdooError(RuntimeError):
-    """Raised when an Odoo RPC call fails."""
+    """Raised when an Odoo request fails."""
 
 
-class _TimeoutTransport(xmlrpc.client.Transport):
-    def make_connection(self, host: str) -> HTTPConnection:
-        connection = super().make_connection(host)
-        connection.timeout = RPC_TIMEOUT
-        return connection
+def clear_client_cache() -> None:
+    """Clear cached odooly clients (used by tests and reconfiguration)."""
+    with _CLIENT_CACHE_LOCK:
+        _CLIENT_CACHE.clear()
+        odooly.Env._cache.clear()
 
 
-class _TimeoutSafeTransport(xmlrpc.client.SafeTransport):
-    def make_connection(self, host: str) -> HTTPSConnection:
-        connection = super().make_connection(host)
-        connection.timeout = RPC_TIMEOUT
-        return connection
+class _HeadlessOdoolyClient(odooly.Client):
+    """Non-interactive odooly Client that never blocks waiting for terminal input."""
+
+    def _authenticate_web(self, **kw: Any) -> dict[str, Any]:
+        return {"uid": None}
 
 
-class LegacyRpcAdapter:
-    """Odoo XML-RPC API used by Odoo 18 and 19."""
-
-    def __init__(self, instance: InstanceConfig):
-        self.instance = instance
-
-    def call(
-        self,
-        model: str,
-        method: str,
-        args: list,
-        kwargs: dict,
-        database: str | None = None,
-    ) -> object:
-        database = _resolve_database(self.instance, database)
-        common_url = f"{self.instance.url}/xmlrpc/2/common"
-        object_url = f"{self.instance.url}/xmlrpc/2/object"
-        transport = _TimeoutSafeTransport() if self.instance.url.startswith("https:") else _TimeoutTransport()
-        try:
-            with xmlrpc.client.ServerProxy(
-                common_url, transport=transport, allow_none=True, use_builtin_types=True
-            ) as common:
-                user_id = common.authenticate(
-                    database,
-                    self.instance.username,
-                    self.instance.api_key,
-                    {},
-                )
-            if not user_id:
-                raise OdooError("Odoo authentication failed")
-            with xmlrpc.client.ServerProxy(
-                object_url, transport=transport, allow_none=True, use_builtin_types=True
-            ) as objects:
-                result = objects.execute_kw(
-                    database,
-                    user_id,
-                    self.instance.api_key,
-                    model,
-                    method,
-                    args,
-                    kwargs,
-                )
-            if method == "create" and isinstance(result, list) and len(result) == 1:
-                return result[0]
-            return result
-        except OdooError:
-            raise
-        except (OSError, xmlrpc.client.Error) as exc:
-            LOGGER.debug("Odoo XML-RPC call failed: %s", exc)
-            raise OdooError(f"Odoo XML-RPC call failed: {exc}") from exc
-
-    def call_public(
-        self,
-        model: str,
-        method: str,
-        ids: list[int] | None,
-        params: dict,
-        database: str | None = None,
-        positional_parameters: tuple[str, ...] = (),
-    ) -> object:
-        if method.startswith("_"):
-            raise OdooError("private Odoo methods cannot be called")
-        parameters = dict(params)
-        args = [ids] if ids is not None else []
-        for name in positional_parameters:
-            if name not in parameters:
-                raise OdooError(f"missing positional parameter {name!r} for {model}.{method}")
-            args.append(parameters.pop(name))
-        return self.call(
-            model,
-            method,
-            args,
-            parameters,
-            database=database,
-        )
+def _format_server_error(exc: Exception) -> str:
+    if isinstance(exc, OdoolyServerError) and exc.args:
+        payload = exc.args[0]
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            if isinstance(data, dict):
+                detail = data.get("message") or data.get("name")
+                if detail:
+                    return str(detail)
+            if payload.get("message"):
+                return str(payload["message"])
+    return str(exc)
 
 
-@dataclass(frozen=True, slots=True)
-class _Json2Method:
-    parameters: tuple[str, ...]
-
-
-class Json2Adapter:
-    """Odoo JSON-2 API used by Odoo 20."""
-
-    _METHODS = {
-        "search": _Json2Method(("domain", "offset", "limit", "order")),
-        "search_read": _Json2Method(("domain", "fields", "offset", "limit", "order")),
-        "read": _Json2Method(("ids", "fields")),
-        "create": _Json2Method(("vals_list",)),
-        "write": _Json2Method(("ids", "vals")),
-        "unlink": _Json2Method(("ids",)),
-        "message_post": _Json2Method(("ids",)),
-        "fields_get": _Json2Method(("allfields", "attributes")),
-    }
-
-    def __init__(self, instance: InstanceConfig):
-        self.instance = instance
-
-    def call(
-        self,
-        model: str,
-        method: str,
-        args: list,
-        kwargs: dict,
-        database: str | None = None,
-    ) -> object:
-        parameters = dict(kwargs)
-        method_spec = self._METHODS.get(method)
-        if method_spec is None:
-            if args:
-                raise OdooError(
-                    "Odoo JSON-2 requires named parameters for arbitrary methods"
-                )
-        else:
-            for key, value in zip(method_spec.parameters, args):
-                parameters.setdefault(key, value)
-
-        return self._request(model, method, parameters, database=database)
-
-    def call_public(
-        self,
-        model: str,
-        method: str,
-        ids: list[int] | None,
-        params: dict,
-        database: str | None = None,
-        positional_parameters: tuple[str, ...] = (),
-    ) -> object:
-        if method.startswith("_"):
-            raise OdooError("private Odoo methods cannot be called")
-        if "ids" in params:
-            raise OdooError("pass record IDs using the ids argument")
-        # JSON-2 accepts named parameters, so positional metadata is not applied here.
-        parameters = dict(params)
-        if ids is not None:
-            parameters["ids"] = ids
-        return self._request(model, method, parameters, database=database)
-
-    def _request(
-        self,
-        model: str,
-        method: str,
-        parameters: dict,
-        database: str | None = None,
-    ) -> object:
-        database = _resolve_database(self.instance, database)
-        url = (
-            f"{self.instance.url}/json/2/{quote(model, safe='')}/"
-            f"{quote(method, safe='')}"
-        )
-        request = Request(
-            url,
-            data=json.dumps(parameters).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.instance.api_key}",
-                "X-Odoo-Database": database,
-                "Content-Type": "application/json",
-                "User-Agent": "mcp-odoo",
-            },
-            method="POST",
-        )
-        try:
-            with urlopen(request, timeout=RPC_TIMEOUT) as response:
-                result = json.loads(response.read().decode("utf-8"))
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise OdooError(f"Odoo JSON-2 request failed ({exc.code}): {detail}") from exc
-        except (URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise OdooError(f"Odoo JSON-2 request failed: {exc}") from exc
-
-        if method == "create" and isinstance(result, list) and len(result) == 1:
-            return result[0]
-        return result
-
-
-def adapter_for(instance: InstanceConfig) -> LegacyRpcAdapter | Json2Adapter:
-    if instance.version in ("18.0", "19.0"):
-        return LegacyRpcAdapter(instance)
-    if instance.version == "20.0":
-        return Json2Adapter(instance)
-    raise OdooError(f"unsupported configured Odoo version: {instance.version}")
+def _is_session_expired(exc: Exception) -> bool:
+    text = str(exc)
+    return "SessionExpiredException" in text or "Session expired" in text
 
 
 def _resolve_database(instance: InstanceConfig, database: str | None) -> str:
@@ -224,9 +65,102 @@ def _resolve_database(instance: InstanceConfig, database: str | None) -> str:
     return selected.strip()
 
 
+def _create_odooly_client(instance: InstanceConfig, database: str) -> odooly.Client:
+    """Connect an odooly Client using the best transport for the configured credentials & version."""
+    if instance.session_id:
+        return _HeadlessOdoolyClient(
+            instance.url,
+            db=database,
+            user=instance.username,
+            session_id=instance.session_id,
+        )
+    if instance.password:
+        return _HeadlessOdoolyClient(
+            instance.url,
+            db=database,
+            user=instance.username,
+            password=instance.password,
+        )
+    if instance.api_key:
+        if instance.version in ("19.0", "20.0"):
+            return _HeadlessOdoolyClient(
+                instance.url,
+                db=database,
+                user=instance.username,
+                api_key=instance.api_key,
+            )
+        # Odoo 18: try Webclient (/web) first (works when a login password is provided in api_key),
+        # and fall back to JSON-RPC (/jsonrpc) for Odoo 18 API keys.
+        try:
+            return _HeadlessOdoolyClient(
+                instance.url,
+                db=database,
+                user=instance.username,
+                password=instance.api_key,
+            )
+        except (OdoolyError, OdoolyServerError) as web_exc:
+            LOGGER.debug("Odoo 18 Webclient auth failed, falling back to /jsonrpc: %s", web_exc)
+            return _HeadlessOdoolyClient(
+                f"{instance.url}/jsonrpc",
+                db=database,
+                user=instance.username,
+                api_key=instance.api_key,
+            )
+    raise OdooError("Odoo authentication credentials are missing")
+
+
 class OdooClient:
+    """Unified Odoo client delegating transport, sessions, and protocols to odooly."""
+
     def __init__(self, instance: InstanceConfig):
-        self.adapter = adapter_for(instance)
+        self.instance = instance
+
+    def _cache_key(self, database: str) -> tuple[Any, ...]:
+        return (
+            self.instance.url,
+            database,
+            self.instance.version,
+            self.instance.username,
+            self.instance.api_key,
+            self.instance.password,
+            self.instance.session_id,
+        )
+
+    def _get_client(self, database: str, *, force_refresh: bool = False) -> odooly.Client:
+        key = self._cache_key(database)
+        with _CLIENT_CACHE_LOCK:
+            if not force_refresh and key in _CLIENT_CACHE:
+                return _CLIENT_CACHE[key]
+            try:
+                client = _create_odooly_client(self.instance, database)
+            except OdooError:
+                raise
+            except (OdoolyError, OdoolyServerError, OSError, RuntimeError, ValueError) as exc:
+                LOGGER.debug("Odoo connection failed: %s", exc)
+                raise OdooError(f"Odoo authentication failed: {_format_server_error(exc)}") from exc
+            _CLIENT_CACHE[key] = client
+            return client
+
+    def _execute(
+        self,
+        client: odooly.Client,
+        model: str,
+        method: str,
+        args: list[Any],
+        kwargs: dict[str, Any],
+    ) -> object:
+        env = client.env
+        merged_kwargs = dict(kwargs)
+        if env.context:
+            call_ctx = merged_kwargs.get("context")
+            if isinstance(call_ctx, dict):
+                merged_kwargs["context"] = {**env.context, **call_ctx}
+            elif call_ctx is None:
+                merged_kwargs["context"] = dict(env.context)
+        result = env._execute_kw(model, method, list(args), merged_kwargs)
+        if method == "create" and isinstance(result, list) and len(result) == 1:
+            return result[0]
+        return result
 
     def call(
         self,
@@ -236,9 +170,26 @@ class OdooClient:
         kwargs: dict | None = None,
         database: str | None = None,
     ) -> object:
-        return self.adapter.call(
-            model, method, args or [], kwargs or {}, database=database
-        )
+        resolved_db = _resolve_database(self.instance, database)
+        call_args = list(args or [])
+        call_kwargs = dict(kwargs or {})
+        client = self._get_client(resolved_db)
+        try:
+            return self._execute(client, model, method, call_args, call_kwargs)
+        except (OdoolyError, OdoolyServerError) as exc:
+            if _is_session_expired(exc) and not self.instance.session_id:
+                client = self._get_client(resolved_db, force_refresh=True)
+                try:
+                    return self._execute(client, model, method, call_args, call_kwargs)
+                except (OdoolyError, OdoolyServerError, OSError, RuntimeError) as retry_exc:
+                    raise OdooError(
+                        f"Odoo call {model}.{method} failed: {_format_server_error(retry_exc)}"
+                    ) from retry_exc
+            raise OdooError(
+                f"Odoo call {model}.{method} failed: {_format_server_error(exc)}"
+            ) from exc
+        except (OSError, RuntimeError) as exc:
+            raise OdooError(f"Odoo call {model}.{method} failed: {exc}") from exc
 
     def call_public(
         self,
@@ -249,11 +200,37 @@ class OdooClient:
         database: str | None = None,
         positional_parameters: tuple[str, ...] = (),
     ) -> object:
-        return self.adapter.call_public(
-            model,
-            method,
-            ids,
-            params or {},
-            database=database,
-            positional_parameters=positional_parameters,
-        )
+        if method.startswith("_"):
+            raise OdooError("private Odoo methods cannot be called")
+        parameters = dict(params or {})
+        if "ids" in parameters:
+            raise OdooError("pass record IDs using the ids argument")
+        resolved_db = _resolve_database(self.instance, database)
+        client = self._get_client(resolved_db)
+        is_json2 = isinstance(getattr(client.env, "_execute_kw", None), OdoolyJson2)
+        if is_json2:
+            if ids is not None:
+                parameters["ids"] = ids
+            args: list[Any] = []
+        else:
+            args = [ids] if ids is not None else []
+            for name in positional_parameters:
+                if name not in parameters:
+                    raise OdooError(f"missing positional parameter {name!r} for {model}.{method}")
+                args.append(parameters.pop(name))
+        try:
+            return self._execute(client, model, method, args, parameters)
+        except (OdoolyError, OdoolyServerError) as exc:
+            if _is_session_expired(exc) and not self.instance.session_id:
+                client = self._get_client(resolved_db, force_refresh=True)
+                try:
+                    return self._execute(client, model, method, args, parameters)
+                except (OdoolyError, OdoolyServerError, OSError, RuntimeError) as retry_exc:
+                    raise OdooError(
+                        f"Odoo call {model}.{method} failed: {_format_server_error(retry_exc)}"
+                    ) from retry_exc
+            raise OdooError(
+                f"Odoo call {model}.{method} failed: {_format_server_error(exc)}"
+            ) from exc
+        except (OSError, RuntimeError) as exc:
+            raise OdooError(f"Odoo call {model}.{method} failed: {exc}") from exc
