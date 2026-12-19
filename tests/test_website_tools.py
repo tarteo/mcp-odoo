@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from mcp_odoo.config import parse_config
+from mcp_odoo.website_browser import WebsiteBrowser, WebsiteBrowserError
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
@@ -316,6 +317,52 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
 
 
 class WebsiteSnippetAndThemeTests(unittest.TestCase):
+    def test_color_customization_accepts_rgb_and_rejects_transparent_rgba(self) -> None:
+        self.assertEqual(WebsiteBrowser._color_input_value("rgb(255, 128, 1)"), "#FF8001")
+        self.assertEqual(WebsiteBrowser._color_input_value("rgb(100%, 0%, 50%)"), "#FF0080")
+        self.assertEqual(WebsiteBrowser._color_input_value("#123456"), "#123456")
+        with self.assertRaisesRegex(WebsiteBrowserError, "fully opaque"):
+            WebsiteBrowser._color_input_value("rgba(1, 2, 3, 0.5)")
+
+    def test_inline_link_tools_apply_without_apply_button(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser.page = MagicMock()
+        browser.frame = MagicMock()
+        root = MagicMock()
+        anchor = MagicMock()
+        root.locator.return_value.nth.return_value = anchor
+        anchor.evaluate.side_effect = ["", ["/new-home", True]]
+        browser._select_snippet = MagicMock(return_value=root)
+
+        edit_link = browser.frame.locator.return_value
+        edit_link.count.return_value = 1
+        edit_link.last = MagicMock()
+        url_input = browser.page.locator.return_value
+        url_input.last = MagicMock()
+        url_input.count.side_effect = lambda: 0
+        apply_button = MagicMock()
+        apply_button.count.return_value = 0
+
+        def page_locator(selector):
+            if selector == "#o_link_dialog_url_input:visible":
+                return url_input
+            if selector == '[role="dialog"] button':
+                result = MagicMock()
+                result.filter.return_value = apply_button
+                return result
+            result = MagicMock()
+            result.count.return_value = 0
+            return result
+
+        browser.page.locator.side_effect = page_locator
+        browser.page.wait_for_timeout = MagicMock()
+
+        browser._edit_link("s_text_block", 0, {"dom_index": 0}, "/new-home")
+
+        url_input.last.fill.assert_called_once_with("/new-home")
+        url_input.last.dispatch_event.assert_called_once_with("change")
+        apply_button.last.click.assert_not_called()
+
     def test_browser_bridge_runs_outside_the_fastmcp_event_loop_thread(self) -> None:
         fake = MagicMock()
         fake.__enter__.return_value = fake

@@ -578,6 +578,46 @@ class WebsiteBrowser:
             text = text[1:-1]
         return text.casefold().replace(" ", "-")
 
+    @staticmethod
+    def _color_input_value(value: Any) -> str:
+        """Normalize CSS rgb()/rgba() values for Odoo's custom hex input."""
+        text = str(value).strip()
+        if text.startswith("#"):
+            return text
+        match = re.fullmatch(
+            r"rgba?\(\s*([^,]+)\s*,\s*([^,]+)\s*,\s*([^,\)]+)"
+            r"(?:\s*,\s*([^\)]+))?\s*\)",
+            text,
+            re.IGNORECASE,
+        )
+        if not match:
+            return text
+
+        channels: list[int] = []
+        for index, raw in enumerate(match.groups()[:3]):
+            component = raw.strip()
+            if component.endswith("%"):
+                component_value = float(component[:-1]) / 100 * 255
+            else:
+                component_value = float(component)
+            if component_value < 0 or component_value > 255:
+                raise WebsiteBrowserError(
+                    f"invalid RGB color channel {index + 1}: {component!r}"
+                )
+            channels.append(int(component_value + 0.5))
+
+        alpha = match.group(4)
+        if alpha is not None:
+            alpha_value = float(alpha.strip().removesuffix("%"))
+            if alpha.strip().endswith("%"):
+                alpha_value /= 100
+            if alpha_value != 1:
+                raise WebsiteBrowserError(
+                    "Odoo's custom hex color input does not accept transparent rgb(a) colors; "
+                    "use a fully opaque rgb() color or an RGB hex value"
+                )
+        return "#{:02X}{:02X}{:02X}".format(*channels)
+
     def apply_customize_options(self, options: dict[str, Any]) -> dict[str, Any]:
         applied: dict[str, Any] = {}
         for option_id, value in options.items():
@@ -604,8 +644,14 @@ class WebsiteBrowser:
             elif option["kind"] == "color":
                 control.click(force=True)
                 custom_input = self.page.locator(".o_hex_input:visible")
+                if not custom_input.count():
+                    custom_tab = self.page.locator(
+                        '.o_we_colorpicker_switch_pane_btn[data-target="custom-colors"]:visible'
+                    )
+                    if custom_tab.count():
+                        custom_tab.last.click()
                 custom_input.last.wait_for(timeout=10_000)
-                color_value = str(value).strip()
+                color_value = self._color_input_value(value)
                 if color_value.startswith("#"):
                     custom_input.last.fill(color_value)
                     custom_input.last.press("Enter")
@@ -986,11 +1032,33 @@ class WebsiteBrowser:
         if not edit_link.count():
             raise WebsiteBrowserError("Odoo did not expose its Edit Link control")
         edit_link.last.click()
-        dialog_url = self.page.locator("#o_link_dialog_url_input")
-        dialog_url.wait_for(timeout=10_000)
-        dialog_url.fill(value)
-        self.page.locator('[role="dialog"] button').filter(has_text="Apply").click()
-        self.page.wait_for_timeout(300)
+        dialog_url = self.page.locator("#o_link_dialog_url_input:visible")
+        dialog_url.last.wait_for(timeout=10_000)
+        dialog_url.last.fill(value)
+        dialog_url.last.dispatch_event("change")
+
+        # Odoo 18 uses inline Link Tools in the Customize panel for normal links.
+        # Changes apply immediately on input/change; only the legacy modal LinkDialog
+        # has an Apply button.
+        apply_button = self.page.locator('[role="dialog"] button').filter(has_text="Apply")
+        if apply_button.count():
+            apply_button.last.click()
+            self.page.wait_for_timeout(300)
+        else:
+            self.page.wait_for_timeout(500)
+        current, applied = anchor.evaluate(
+            """(element, requested) => {
+                const raw = element.getAttribute('href') || '';
+                let expected = requested;
+                try { expected = new URL(requested, document.baseURI).href; } catch (_) {}
+                return [raw, raw === requested || element.href === expected];
+            }""",
+            str(value),
+        )
+        if not applied:
+            raise WebsiteBrowserError(
+                f"Odoo did not apply the requested link URL; current value is {current!r}"
+            )
 
     def _edit_image(self, snippet: str, occurrence: int, field: dict, value: str) -> None:
         root = self._select_snippet(snippet, occurrence)
