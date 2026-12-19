@@ -157,13 +157,17 @@ Enable only the website tools needed for the MCP client. Website screenshot, sni
 
 - `screenshot_page`
 - `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
-- `list_customize_options` and `apply_customize_options`
+- `list_customize_options` and `apply_customize_options` (plus inline Markdown/formatting in `insert_snippet` and `edit_snippet`)
 - `list_menus`, `add_menu`, `edit_menu`, `move_menu`, and `remove_menu`
 - `edit_website`
 - `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, and `optimize_seo`
 - `list_theme_options`, `set_theme_options`, and `switch_theme`
 
-Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, media and link controls, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs, while existing snippets are addressed by technical snippet key and zero-based occurrence on the page.
+Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, inline toolbar commands, media and link controls, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs and reports current inline formatting ranges, while existing snippets are addressed by technical snippet key and zero-based occurrence on the page.
+
+`insert_snippet` and `edit_snippet` accept separate `content` and `content_markdown` mappings. `content` remains literal text. Restricted `content_markdown` supports partial `**bold**`, `*italic*`, `~~strikethrough~~`, and `[label](URL)` without rendering or storing user-supplied HTML. For example, `{"content_markdown":{"text_0":"Welcome to **my company**"}}` selects only `my company` and invokes Odoo's Bold control. Escaped Markdown punctuation remains literal. A field cannot be present in both mappings.
+
+The `formatting` mapping exposes Odoo's Inline Text toolbar semantically. A value applies to the whole text field and may contain `bold`, `italic`, `underline`, `strikethrough`, `color`, `background_color`, `alignment`, `text_style`, `font_size`, `list_style`, `link`, `remove_format`, `animate`, `highlight`, or `icon`. Add `ranges` to apply partial formatting by numeric `start`/`end` offsets (relative to the field's formatting `source_text`) or by `text` plus zero-based `occurrence`.
 
 `screenshot_page` provides visual verification without exposing a generic browser surface. It captures a page in authenticated public-preview mode, with `desktop`, `tablet`, or `mobile` viewport presets, optional custom dimensions, and `full_page` support. A semantic snippet key plus occurrence can capture just one inserted block. The tool returns inline PNG image content and JSON metadata. It waits for Odoo assets, fonts, and images, and enforces limits on screenshot dimensions and encoded size. Treat screenshots as sensitive because they can include unpublished content.
 
@@ -177,7 +181,7 @@ For a typical edit:
 4. `list_customize_options` for the snippet's live Odoo UI options.
 5. `insert_snippet`; use `before`, `after`, or `inside` with `target_snippet` for a semantic placement. Odoo exposes only legal `data-drop-near` / `data-drop-in` zones and rejects illegal placement.
 6. `list_page_snippets` to discover text, link, image, and repeatable-item IDs.
-7. `edit_snippet` to change those fields or use Odoo's duplicate/remove controls for repeated entries.
+7. `edit_snippet` to change those fields with literal text, Markdown, or semantic formatting, or use Odoo's duplicate/remove controls for repeated entries.
 8. `screenshot_page` with a responsive viewport or semantic snippet target to inspect the rendered result.
 
 Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon.

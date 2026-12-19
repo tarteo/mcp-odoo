@@ -14,6 +14,8 @@ import struct
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from .website_inline import parse_inline_markdown
+
 if TYPE_CHECKING:  # Avoid a config -> tools -> browser -> config import cycle.
     from .config import InstanceConfig
 
@@ -383,6 +385,50 @@ class WebsiteBrowser:
                 const occurrences = {{}};
                 const visible = el => !!el && !el.closest('[hidden],.d-none') &&
                     (el.getClientRects().length || getComputedStyle(el).display !== 'none');
+                const inlineRuns = element => {{
+                    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                    const runs = [];
+                    let node;
+                    let offset = 0;
+                    while ((node = walker.nextNode())) {{
+                        if (!node.data.length || node.parentElement?.closest('svg')) continue;
+                        const parent = node.parentElement;
+                        if (!parent) continue;
+                        const style = getComputedStyle(parent);
+                        const anchor = parent.closest('a[href]');
+                        const highlighted = parent.closest('.o_text_highlight');
+                        const animated = parent.closest('.o_animated_text,.o_animate');
+                        const key = JSON.stringify([
+                            style.fontWeight, style.fontStyle, style.fontSize,
+                            style.textDecorationLine, style.color, style.backgroundColor,
+                            anchor?.getAttribute('href') || null,
+                            highlighted?.className || null, animated ? true : false,
+                        ]);
+                        const value = node.data;
+                        const run = {{
+                            start: offset, end: offset + value.length, text: value,
+                            bold: Number(style.fontWeight) >= 600 || style.fontWeight === 'bold',
+                            italic: style.fontStyle === 'italic',
+                            font_size: style.fontSize,
+                            underline: style.textDecorationLine.includes('underline'),
+                            strikethrough: style.textDecorationLine.includes('line-through'),
+                            color: style.color || null,
+                            background_color: style.backgroundColor || 'rgba(0, 0, 0, 0)',
+                            link: anchor?.getAttribute('href') || null,
+                            highlight: highlighted?.className.match(/o_text_highlight_([a-z0-9_]+)/)?.[1] || null,
+                            animate: !!animated,
+                        }};
+                        const previous = runs[runs.length - 1];
+                        if (previous && previous._key === key) {{
+                            previous.end = run.end;
+                            previous.text += run.text;
+                        }} else {{
+                            runs.push({{...run, _key: key}});
+                        }}
+                        offset += value.length;
+                    }}
+                    return runs.map(({{_key, ...run}}) => run);
+                }};
                 const repeatable = root => {{
                     const groups = new Map();
                     for (const el of root.querySelectorAll('[data-name]')) {{
@@ -424,10 +470,19 @@ class WebsiteBrowser:
                         const el = allText[domIndex];
                         if (!visible(el) || !el.innerText.trim()) continue;
                         if (el.closest('.o_not_editable') && !el.isContentEditable) continue;
+                        const computed = getComputedStyle(el);
                         text.push({{
                             id: `text_${{textIndex++}}`, dom_index: domIndex,
                             tag: el.tagName.toLowerCase(), value: el.innerText.trim(),
                             item_id: itemFor(el),
+                            formatting: {{
+                                source_text: el.innerText,
+                                alignment: computed.textAlign,
+                                animated: !!el.closest('.o_animated_text,.o_animate'),
+                                highlight: el.closest('.o_text_highlight')?.className
+                                    .match(/o_text_highlight_([a-z0-9_]+)/)?.[1] || null,
+                                ranges: inlineRuns(el),
+                            }},
                         }});
                     }}
                     const allLinks = [...root.querySelectorAll('a[href]')];
@@ -796,6 +851,8 @@ class WebsiteBrowser:
         position: int | None,
         options: dict[str, Any] | None,
         content: dict[str, str] | None,
+        content_markdown: dict[str, str] | None,
+        formatting: dict[str, dict[str, Any]] | None,
         links: dict[str, str] | None,
         images: dict[str, str] | None,
         duplicate_items: list[str] | None,
@@ -867,12 +924,23 @@ class WebsiteBrowser:
             )
             if isinstance(inserted_occurrence, int) and inserted_occurrence >= 0:
                 occurrence = inserted_occurrence
-        if options or content or links or images or duplicate_items or remove_items:
+        if (
+            options
+            or content
+            or content_markdown
+            or formatting
+            or links
+            or images
+            or duplicate_items
+            or remove_items
+        ):
             self._edit_current(
                 snippet,
                 occurrence,
                 options,
                 content,
+                content_markdown,
+                formatting,
                 links,
                 images,
                 duplicate_items,
@@ -892,6 +960,8 @@ class WebsiteBrowser:
         occurrence: int,
         options: dict[str, Any] | None,
         content: dict[str, str] | None,
+        content_markdown: dict[str, str] | None,
+        formatting: dict[str, dict[str, Any]] | None,
         links: dict[str, str] | None,
         images: dict[str, str] | None,
         duplicate_items: list[str] | None,
@@ -958,41 +1028,15 @@ class WebsiteBrowser:
                 if entry["key"] == snippet and entry["occurrence"] == occurrence
             )
 
-        if content:
-            field_map = {entry["id"]: entry for entry in current["text_fields"]}
-            unknown = set(content) - set(field_map)
-            if unknown:
-                raise WebsiteBrowserError(f"unknown text field(s): {sorted(unknown)}")
-            root = self._select_snippet(snippet, occurrence)
-            for field_id, value in content.items():
-                field = field_map[field_id]
-                element = root.locator(_TEXT_SELECTOR).nth(field["dom_index"])
-                element.click(force=True)
-                selected = element.evaluate(
-                    """el => {
-                        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-                        const nodes = [];
-                        let node;
-                        while ((node = walker.nextNode())) {
-                            if (node.data.trim()) nodes.push(node);
-                        }
-                        if (!nodes.length) return false;
-                        const range = document.createRange();
-                        range.setStart(nodes[0], 0);
-                        range.setEnd(nodes[nodes.length - 1], nodes[nodes.length - 1].data.length);
-                        const selection = document.getSelection();
-                        selection.removeAllRanges();
-                        selection.addRange(range);
-                        return true;
-                    }"""
-                )
-                if not selected:
-                    raise WebsiteBrowserError(f"text field {field_id!r} cannot be edited in Odoo")
-                if value:
-                    self.page.keyboard.type(str(value), delay=5)
-                else:
-                    self.page.keyboard.press("Delete")
-                self.page.wait_for_timeout(100)
+        if content or content_markdown or formatting:
+            self._edit_text_fields(
+                snippet,
+                occurrence,
+                current["text_fields"],
+                content,
+                content_markdown,
+                formatting,
+            )
 
         if links:
             current_links = {entry["id"]: entry for entry in current["links"]}
@@ -1010,7 +1054,454 @@ class WebsiteBrowser:
             for field_id, value in images.items():
                 self._edit_image(snippet, occurrence, current_images[field_id], value)
 
-        return {"options": applied_options}
+        return {
+            "options": applied_options,
+            "markdown_fields": sorted((content_markdown or {}).keys()),
+            "formatted_fields": sorted((formatting or {}).keys()),
+        }
+
+    _TEXT_FORMAT_KEYS = {
+        "bold",
+        "italic",
+        "underline",
+        "strikethrough",
+        "color",
+        "background_color",
+        "alignment",
+        "text_style",
+        "font_size",
+        "list_style",
+        "remove_format",
+        "animate",
+        "highlight",
+        "icon",
+        "link",
+    }
+
+    def _select_text_range(self, element, start: int, end: int) -> None:
+        selected = element.evaluate(
+            """(el, offsets) => {
+                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                const nodes = [];
+                let node;
+                while ((node = walker.nextNode())) nodes.push(node);
+                let cursor = 0;
+                let startNode = null;
+                let startOffset = 0;
+                let endNode = null;
+                let endOffset = 0;
+                for (const textNode of nodes) {
+                    const next = cursor + textNode.data.length;
+                    if (!startNode && offsets[0] >= cursor && offsets[0] <= next) {
+                        startNode = textNode;
+                        startOffset = offsets[0] - cursor;
+                    }
+                    if (!endNode && offsets[1] >= cursor && offsets[1] <= next) {
+                        endNode = textNode;
+                        endOffset = offsets[1] - cursor;
+                        break;
+                    }
+                    cursor = next;
+                }
+                if (!startNode || !endNode) return false;
+                const range = document.createRange();
+                range.setStart(startNode, startOffset);
+                range.setEnd(endNode, endOffset);
+                const selection = el.ownerDocument.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                return selection.toString().length === offsets[1] - offsets[0];
+            }""",
+            [start, end],
+        )
+        if not selected:
+            raise WebsiteBrowserError(
+                f"cannot select text offsets {start}:{end}; the Odoo field changed while editing"
+            )
+        self.page.wait_for_timeout(100)
+
+    def _click_toolbar_command(self, command_id: str, desired: bool = True) -> None:
+        button = self.page.locator(f"#{command_id}:visible")
+        if not button.count():
+            raise WebsiteBrowserError(f"Odoo does not expose the {command_id!r} inline control")
+        active = button.last.evaluate("el => el.classList.contains('active')")
+        if active != desired:
+            button.last.click(force=True)
+            self.page.wait_for_timeout(250)
+
+    def _apply_toolbar_color(self, picker_id: str, value: Any) -> None:
+        picker = self.page.locator(f"#{picker_id}:visible")
+        if not picker.count():
+            raise WebsiteBrowserError(f"Odoo does not expose the {picker_id!r} color control")
+        picker.last.click(force=True)
+        panel = self.page.locator('.colorpicker-menu.show:visible').last
+        custom_tab = panel.locator(
+            '.o_we_colorpicker_switch_pane_btn[data-target="custom-colors"]:visible'
+        )
+        if custom_tab.count():
+            custom_tab.last.click()
+        color_input = panel.locator(".o_hex_input:visible")
+        if not color_input.count():
+            raise WebsiteBrowserError("Odoo did not expose a custom inline color input")
+        normalized = self._color_input_value(value)
+        color_input.last.fill(normalized.removeprefix("#"))
+        color_input.last.press("Enter")
+        self.page.wait_for_timeout(300)
+
+    def _set_font_size(self, value: Any) -> None:
+        requested = str(value).strip().casefold()
+        number_match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:px)?", requested)
+        group = self.page.locator("#font-size:visible")
+        if not group.count():
+            raise WebsiteBrowserError("Odoo does not expose the inline font-size control")
+        field = group.last.locator("#fontSizeCurrentValue")
+        readonly = field.evaluate("el => el.readOnly") if field.count() else True
+        if field.count() and not readonly and number_match:
+            field.last.fill(number_match.group(1))
+            field.last.dispatch_event("change")
+            self.page.wait_for_timeout(250)
+            return
+
+        toggle = group.last.locator(".dropdown-toggle")
+        toggle.first.click(force=True)
+        choices = group.last.locator(".dropdown-item:visible")
+        semantic = requested.replace(" ", "-")
+        selected = choices.evaluate_all(
+            """(items, wanted) => items.findIndex(item => {
+                const numeric = Number.parseFloat(item.dataset.value || '');
+                const requestedNumber = Number.parseFloat(wanted);
+                const numberMatch = !Number.isNaN(numeric) && !Number.isNaN(requestedNumber)
+                    && Math.abs(numeric - requestedNumber) < 0.01;
+                const semanticMatch = (item.dataset.applyClass || '').includes(wanted)
+                    || item.textContent.trim().toLowerCase().replace(/\\s+/g, '-').includes(wanted);
+                return numberMatch || semanticMatch;
+            })""",
+            semantic,
+        )
+        if selected < 0:
+            available = choices.evaluate_all(
+                "els => els.map(el => el.textContent.trim()).filter(Boolean)"
+            )
+            raise WebsiteBrowserError(
+                f"unknown font_size {value!r}; choose one of {available}"
+            )
+        choices.nth(selected).click(force=True)
+        self.page.wait_for_timeout(300)
+
+    def _apply_selection_link(self, value: str) -> None:
+        button = self.page.locator("#create-link:visible")
+        if not button.count():
+            raise WebsiteBrowserError("Odoo did not expose the inline link control")
+        button.last.click(force=True)
+        url_input = self.page.locator("#o_link_dialog_url_input:visible")
+        url_input.last.wait_for(timeout=10_000)
+        url_input.last.fill(str(value))
+        url_input.last.dispatch_event("change")
+        apply_button = self.page.locator('[role="dialog"] button').filter(has_text="Apply")
+        if apply_button.count():
+            apply_button.last.click()
+        self.page.wait_for_timeout(300)
+
+    def _set_inline_choice(self, group_id: str, item_id: str, label: str) -> None:
+        group = self.page.locator(f"#{group_id}:visible")
+        if not group.count():
+            raise WebsiteBrowserError(f"Odoo does not expose the {label} control")
+        toggle = group.last.locator(".dropdown-toggle")
+        if toggle.count():
+            toggle.first.click(force=True)
+        item = group.last.locator(f"#{item_id}:visible")
+        if not item.count():
+            item = self.page.locator(f"#{item_id}:visible")
+        if not item.count():
+            raise WebsiteBrowserError(f"Odoo does not expose the {label} choice {item_id!r}")
+        item.last.click(force=True)
+        self.page.wait_for_timeout(300)
+
+    def _insert_icon(self, name: str) -> None:
+        icon = str(name).strip()
+        if not icon or not re.fullmatch(r"[A-Za-z0-9_.-]+", icon):
+            raise WebsiteBrowserError(f"invalid icon name {name!r}")
+        button = self.page.locator("#media-insert:visible")
+        if not button.count():
+            raise WebsiteBrowserError("Odoo does not expose the inline media control")
+        button.last.click(force=True)
+        icons_tab = self.page.get_by_role("tab", name="Icons", exact=True)
+        if icons_tab.count():
+            icons_tab.last.click()
+        candidates = self.page.locator(
+            f'.font-icons-icon[aria-label="{icon}"]:visible, '
+            f'.font-icons-icon[title="{icon}"]:visible, '
+            f'.font-icons-icon.{icon}:visible'
+        )
+        if not candidates.count():
+            search = self.page.locator(
+                '[role="dialog"] input[placeholder*="Search"]:visible'
+            )
+            if search.count():
+                search.first.fill(icon)
+                self.page.wait_for_timeout(300)
+                candidates = self.page.locator(
+                    f'.font-icons-icon.{icon}:visible, .font-icons-icon[title="{icon}"]:visible'
+                )
+        if not candidates.count():
+            raise WebsiteBrowserError(f"Odoo icon {icon!r} was not found")
+        candidates.first.click()
+        self.page.wait_for_timeout(400)
+
+    def _toggle_website_text_effect(
+        self,
+        control_id: str,
+        value: Any,
+        choice: str | None = None,
+    ) -> None:
+        control = self.page.locator(f"#{control_id}:visible")
+        if not control.count():
+            raise WebsiteBrowserError(f"Odoo does not expose the {control_id!r} text effect")
+        wrapper = control.last.locator(f".o_we_{'animate_text' if control_id == 'animate' else 'text_highlight'}")
+        target = wrapper.last if wrapper.count() else control.last
+        active = target.evaluate("el => el.classList.contains('active')")
+        desired = bool(value)
+        if active != desired:
+            target.click(force=True)
+            self.page.wait_for_timeout(500)
+        if desired and control_id == "highlight" and choice:
+            safe_choice = _safe_css_attribute(choice, "highlight")
+            choice_button = self.page.locator(
+                f'we-select[data-name="text_highlight_opt"] '
+                f'we-button[data-set-text-highlight="{safe_choice}"]:visible'
+            )
+            if not choice_button.count():
+                raise WebsiteBrowserError(f"unknown Odoo text highlight {choice!r}")
+            choice_button.last.click(force=True)
+            self.page.wait_for_timeout(400)
+
+    def _apply_inline_formatting(
+        self,
+        element,
+        start: int,
+        end: int,
+        formatting: dict[str, Any],
+    ) -> None:
+        unknown = set(formatting) - self._TEXT_FORMAT_KEYS
+        if unknown:
+            raise WebsiteBrowserError(f"unknown inline formatting field(s): {sorted(unknown)}")
+        self._select_text_range(element, start, end)
+        if formatting.get("remove_format"):
+            self._click_toolbar_command("removeFormat", True)
+        for key, command_id in (
+            ("bold", "bold"),
+            ("italic", "italic"),
+            ("underline", "underline"),
+            ("strikethrough", "strikethrough"),
+        ):
+            if key in formatting:
+                self._click_toolbar_command(command_id, bool(formatting[key]))
+        if "color" in formatting:
+            self._apply_toolbar_color("oe-text-color", formatting["color"])
+            self._select_text_range(element, start, end)
+        if "background_color" in formatting:
+            self._apply_toolbar_color("oe-fore-color", formatting["background_color"])
+            self._select_text_range(element, start, end)
+        if "link" in formatting:
+            if formatting["link"]:
+                self._apply_selection_link(str(formatting["link"]))
+            else:
+                self._click_toolbar_command("unlink", True)
+            self._select_text_range(element, start, end)
+        if "alignment" in formatting:
+            alignment = str(formatting["alignment"]).casefold()
+            commands = {
+                "left": "justifyLeft",
+                "center": "justifyCenter",
+                "right": "justifyRight",
+                "justify": "justifyFull",
+                "full": "justifyFull",
+            }
+            if alignment not in commands:
+                raise WebsiteBrowserError("alignment must be left, center, right, or justify")
+            self._set_inline_choice("justify", commands[alignment], "alignment")
+        if "text_style" in formatting:
+            style = str(formatting["text_style"]).strip().casefold().replace(" ", "-")
+            aliases = {
+                "normal": "paragraph",
+                "paragraph": "paragraph",
+                "header-1": "heading1",
+                "heading-1": "heading1",
+                "h1": "heading1",
+                "header-2": "heading2",
+                "heading-2": "heading2",
+                "h2": "heading2",
+                "header-3": "heading3",
+                "heading-3": "heading3",
+                "h3": "heading3",
+                "header-4": "heading4",
+                "heading-4": "heading4",
+                "h4": "heading4",
+                "header-5": "heading5",
+                "heading-5": "heading5",
+                "h5": "heading5",
+                "header-6": "heading6",
+                "heading-6": "heading6",
+                "h6": "heading6",
+                "display-1": "display-1",
+                "display-2": "display-2",
+                "display-3": "display-3",
+                "display-4": "display-4",
+                "light": "light",
+                "small": "small",
+                "code": "pre",
+                "pre": "pre",
+                "quote": "blockquote",
+                "blockquote": "blockquote",
+            }
+            if style not in aliases:
+                raise WebsiteBrowserError(f"unknown text_style {formatting['text_style']!r}")
+            self._set_inline_choice("style", aliases[style], "text style")
+        if "font_size" in formatting:
+            self._set_font_size(formatting["font_size"])
+        if "list_style" in formatting:
+            list_style = str(formatting["list_style"]).casefold()
+            list_ids = {
+                "none": None,
+                "unordered": "unordered",
+                "bullet": "unordered",
+                "ordered": "ordered",
+                "numbered": "ordered",
+                "checklist": "checklist",
+            }
+            if list_style not in list_ids:
+                raise WebsiteBrowserError(
+                    "list_style must be none, unordered, ordered, bullet, numbered, or checklist"
+                )
+            command_id = list_ids[list_style]
+            if command_id:
+                self._click_toolbar_command(command_id, True)
+            elif self.page.locator("#unordered.active:visible,#ordered.active:visible,#checklist.active:visible").count():
+                active = self.page.locator(
+                    "#unordered.active:visible,#ordered.active:visible,#checklist.active:visible"
+                ).last
+                active.click()
+        if "animate" in formatting:
+            self._toggle_website_text_effect("animate", formatting["animate"])
+        if "highlight" in formatting:
+            highlight = formatting["highlight"]
+            highlight_choice = None
+            if isinstance(highlight, str):
+                highlight_choice = highlight
+            elif highlight:
+                highlight_choice = "underline"
+            self._toggle_website_text_effect(
+                "highlight", bool(highlight), highlight_choice
+            )
+        if formatting.get("icon"):
+            self._insert_icon(str(formatting["icon"]))
+
+    def _replace_text_field(self, snippet: str, occurrence: int, field: dict, value: str):
+        root = self._select_snippet(snippet, occurrence)
+        element = root.locator(_TEXT_SELECTOR).nth(field["dom_index"])
+        element.click(force=True)
+        self._select_text_range(element, 0, len(element.inner_text()))
+        if value:
+            self.page.keyboard.type(value, delay=5)
+        else:
+            self.page.keyboard.press("Delete")
+        self.page.wait_for_timeout(150)
+        return element
+
+    def _edit_text_fields(
+        self,
+        snippet: str,
+        occurrence: int,
+        fields: list[dict],
+        content: dict[str, str] | None,
+        content_markdown: dict[str, str] | None,
+        formatting: dict[str, dict[str, Any]] | None,
+    ) -> None:
+        field_map = {entry["id"]: entry for entry in fields}
+        requested = set(content or {}) | set(content_markdown or {}) | set(formatting or {})
+        unknown = requested - set(field_map)
+        if unknown:
+            raise WebsiteBrowserError(f"unknown text field(s): {sorted(unknown)}")
+        overlap = set(content or {}) & set(content_markdown or {})
+        if overlap:
+            raise WebsiteBrowserError(
+                f"fields cannot be both content and content_markdown: {sorted(overlap)}"
+            )
+
+        parsed_markdown = {
+            field_id: parse_inline_markdown(value)
+            for field_id, value in (content_markdown or {}).items()
+        }
+        for field_id in requested:
+            field = field_map[field_id]
+            if field_id in parsed_markdown:
+                parsed = parsed_markdown[field_id]
+                element = self._replace_text_field(snippet, occurrence, field, parsed["text"])
+                if parsed["text"]:
+                    self._select_text_range(element, 0, len(parsed["text"]))
+                    self._click_toolbar_command("removeFormat", True)
+                for inline_range in parsed["ranges"]:
+                    self._apply_inline_formatting(
+                        element,
+                        inline_range["start"],
+                        inline_range["end"],
+                        {
+                            key: value
+                            for key, value in inline_range.items()
+                            if key not in ("start", "end")
+                        },
+                    )
+            elif field_id in (content or {}):
+                element = self._replace_text_field(
+                    snippet, occurrence, field, str((content or {})[field_id])
+                )
+            else:
+                root = self._select_snippet(snippet, occurrence)
+                element = root.locator(_TEXT_SELECTOR).nth(field["dom_index"])
+
+            semantic = (formatting or {}).get(field_id)
+            if semantic:
+                ranges = semantic.get("ranges")
+                if ranges is not None and not isinstance(ranges, list):
+                    raise WebsiteBrowserError("formatting.ranges must be a list")
+                direct = {key: value for key, value in semantic.items() if key != "ranges"}
+                if direct:
+                    text = element.inner_text()
+                    self._apply_inline_formatting(element, 0, len(text), direct)
+                for semantic_range in ranges or []:
+                    if not isinstance(semantic_range, dict):
+                        raise WebsiteBrowserError("each formatting range must be an object")
+                    if "start" in semantic_range and "end" in semantic_range:
+                        start = int(semantic_range["start"])
+                        end = int(semantic_range["end"])
+                    elif semantic_range.get("text"):
+                        needle = str(semantic_range["text"])
+                        text = element.inner_text()
+                        occurrence_index = int(semantic_range.get("occurrence", 0))
+                        start = -1
+                        offset = 0
+                        for _ in range(occurrence_index + 1):
+                            start = text.find(needle, offset)
+                            if start < 0:
+                                break
+                            offset = start + len(needle)
+                        end = start + len(needle)
+                    else:
+                        raise WebsiteBrowserError(
+                            "formatting range requires start/end offsets or text"
+                        )
+                    if start < 0 or end < start:
+                        raise WebsiteBrowserError("formatting range was not found")
+                    self._apply_inline_formatting(
+                        element,
+                        start,
+                        end,
+                        {
+                            key: value
+                            for key, value in semantic_range.items()
+                            if key not in ("start", "end", "text", "occurrence")
+                        },
+                    )
 
     def _edit_link(self, snippet: str, occurrence: int, field: dict, value: str) -> None:
         root = self._select_snippet(snippet, occurrence)
@@ -1077,6 +1568,8 @@ class WebsiteBrowser:
         occurrence: int,
         options: dict[str, Any] | None,
         content: dict[str, str] | None,
+        content_markdown: dict[str, str] | None,
+        formatting: dict[str, dict[str, Any]] | None,
         links: dict[str, str] | None,
         images: dict[str, str] | None,
         duplicate_items: list[str] | None,
@@ -1087,6 +1580,8 @@ class WebsiteBrowser:
             occurrence,
             options,
             content,
+            content_markdown,
+            formatting,
             links,
             images,
             duplicate_items,

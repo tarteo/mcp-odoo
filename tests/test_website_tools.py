@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from mcp_odoo.config import parse_config
 from mcp_odoo.website_browser import WebsiteBrowser, WebsiteBrowserError
+from mcp_odoo.website_inline import parse_inline_markdown
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
@@ -317,6 +318,54 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
 
 
 class WebsiteSnippetAndThemeTests(unittest.TestCase):
+    def test_inline_markdown_preserves_partial_bold_and_links(self) -> None:
+        parsed = parse_inline_markdown(
+            r"Welcome to **my company** and visit [*our site*](https://example.com). \*literal\*"
+        )
+        self.assertEqual(
+            parsed["text"],
+            "Welcome to my company and visit our site. *literal*",
+        )
+        self.assertEqual(
+            parsed["ranges"],
+            [
+                {"start": 11, "end": 21, "bold": True},
+                {
+                    "start": 32,
+                    "end": 40,
+                    "italic": True,
+                    "link": "https://example.com",
+                },
+            ],
+        )
+
+    def test_markdown_edit_uses_character_ranges_through_toolbar(self) -> None:
+        browser = object.__new__(WebsiteBrowser)
+        browser._replace_text_field = MagicMock(return_value=MagicMock())
+        browser._select_text_range = MagicMock()
+        browser._click_toolbar_command = MagicMock()
+        browser._apply_inline_formatting = MagicMock()
+
+        field = {"id": "text_0", "dom_index": 0}
+        browser._edit_text_fields(
+            "s_text_block",
+            0,
+            [field],
+            None,
+            {"text_0": "Welcome to **my company**"},
+            None,
+        )
+
+        browser._replace_text_field.assert_called_once_with(
+            "s_text_block", 0, field, "Welcome to my company"
+        )
+        browser._apply_inline_formatting.assert_called_once_with(
+            browser._replace_text_field.return_value,
+            11,
+            21,
+            {"bold": True},
+        )
+
     def test_color_customization_accepts_rgb_and_rejects_transparent_rgba(self) -> None:
         self.assertEqual(WebsiteBrowser._color_input_value("rgb(255, 128, 1)"), "#FF8001")
         self.assertEqual(WebsiteBrowser._color_input_value("rgb(100%, 0%, 50%)"), "#FF0080")
@@ -430,11 +479,17 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 "s_instagram_page",
                 page_id=21,
                 options={"set-instagram-page": "odoo.official"},
+                content_markdown={"text_0": "Follow **our company**"},
+                formatting={"text_0": {"alignment": "center"}},
             )
 
         self.assertTrue(result["saved"])
         fake.open_editor.assert_called_once_with(1, "/about")
         fake.insert_snippet.assert_called_once()
+        call_args = fake.insert_snippet.call_args.args
+        self.assertEqual(call_args[6], None)
+        self.assertEqual(call_args[7], {"text_0": "Follow **our company**"})
+        self.assertEqual(call_args[8], {"text_0": {"alignment": "center"}})
         self.assertFalse(raw_call.called)
         self.assertFalse(public_call.called)
 

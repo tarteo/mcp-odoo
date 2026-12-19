@@ -484,7 +484,26 @@ def insert_snippet(
     ] = None,
     content: Annotated[
         dict[str, str] | None,
-        Field(description="Text field IDs and replacement text from list_page_snippets."),
+        Field(description="Text field IDs and literal replacement text from list_page_snippets."),
+    ] = None,
+    content_markdown: Annotated[
+        dict[str, str] | None,
+        Field(
+            description=(
+                "Text field IDs and restricted inline Markdown. Supports **bold**, *italic*, "
+                "~~strikethrough~~, and [label](URL), applied through Odoo's toolbar."
+            ),
+        ),
+    ] = None,
+    formatting: Annotated[
+        dict[str, dict[str, Any]] | None,
+        Field(
+            description=(
+                "Semantic inline formatting by text field ID. Supports bold, italic, underline, "
+                "strikethrough, color, background_color, alignment, text_style, font_size, list_style, "
+                "link, remove_format, animate, highlight, icon, and ranges."
+            ),
+        ),
     ] = None,
     links: Annotated[
         dict[str, str] | None,
@@ -513,6 +532,9 @@ def insert_snippet(
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
+    overlap = set(content or {}) & set(content_markdown or {})
+    if overlap:
+        raise ValueError(f"fields cannot be both content and content_markdown: {sorted(overlap)}")
 
     def insert_in_editor(browser: WebsiteBrowser) -> dict:
         browser.open_editor(website, url)
@@ -524,6 +546,8 @@ def insert_snippet(
             position,
             options,
             content,
+            content_markdown,
+            formatting,
             links,
             images,
             duplicate_items,
@@ -544,17 +568,28 @@ def edit_snippet(
     page_url: PageUrl = None,
     website_id: WebsiteId = None,
     options: Annotated[dict[str, Any] | None, Field(description="UI option IDs and values from list_customize_options.")] = None,
-    content: Annotated[dict[str, str] | None, Field(description="Semantic text field IDs and replacement text.")] = None,
+    content: Annotated[dict[str, str] | None, Field(description="Semantic text field IDs and literal replacement text.")] = None,
+    content_markdown: Annotated[
+        dict[str, str] | None,
+        Field(description="Text field IDs with **bold**, *italic*, ~~strikethrough~~, and [link](URL) markup."),
+    ] = None,
+    formatting: Annotated[
+        dict[str, dict[str, Any]] | None,
+        Field(description="Semantic toolbar formatting by text field ID, with optional partial ranges."),
+    ] = None,
     links: Annotated[dict[str, str] | None, Field(description="Semantic link field IDs and replacement URLs.")] = None,
     images: Annotated[dict[str, str] | None, Field(description="Semantic image field IDs and image URLs.")] = None,
     duplicate_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to duplicate with Odoo UI controls.")] = None,
     remove_items: Annotated[list[str] | None, Field(description="Repeatable item IDs to remove with Odoo UI controls.")] = None,
     database: Database = None,
 ) -> dict:
-    """Edit an existing snippet through Odoo UI typing, media/link dialogs, option controls, and clone/remove controls."""
+    """Edit a snippet through Odoo typing, inline formatting, media/link dialogs, and option controls."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
+    overlap = set(content or {}) & set(content_markdown or {})
+    if overlap:
+        raise ValueError(f"fields cannot be both content and content_markdown: {sorted(overlap)}")
 
     def edit_in_editor(browser: WebsiteBrowser) -> dict:
         browser.open_editor(website, url)
@@ -563,6 +598,8 @@ def edit_snippet(
             occurrence,
             options,
             content,
+            content_markdown,
+            formatting,
             links,
             images,
             duplicate_items,
