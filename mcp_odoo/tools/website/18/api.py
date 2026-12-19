@@ -41,6 +41,7 @@ _TEXT_TAGS = {
     "button",
     "a",
 }
+_HIDDEN_CLASSES = {"d-none", "o_snippet_invisible", "o_snippet_mobile_invisible"}
 _RESPONSIVE_SHOW_RE = re.compile(
     r"^d-(?:sm|md|lg|xl|xxl)-(?:block|flex|inline|inline-block|inline-flex|grid|table|table-row|table-cell)$"
 )
