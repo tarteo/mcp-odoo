@@ -18,3 +18,9 @@ htmlcov/
 config.yaml
 
 .deps
+
+#  Gnosis
+.gnosis/*.sqlite
+
+prompts/
+odoo/
