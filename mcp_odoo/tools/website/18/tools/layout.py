@@ -31,10 +31,20 @@ def _edit_structural_slot(
     texts: dict[str, str] | None = None,
     links: dict[str, str] | None = None,
     link_classes: dict[str, str] | None = None,
+    duplicate_items: list[str] | None = None,
+    remove_items: list[str] | None = None,
 ) -> dict[str, Any]:
     view_id, _, element, xpath = context._load_structural_slot(slot, website, database)
     applied_lc = set_link_classes(element, link_classes) if link_classes is not None else None
-    res = edit_snippet_elements(element, texts, links, None, None, None, None)
+    res = edit_snippet_elements(
+        element,
+        texts,
+        links,
+        None,
+        duplicate_items,
+        remove_items,
+        None,
+    )
     context._save_view_section(view_id, element, xpath, website, database)
     out: dict[str, Any] = {
         "slot": slot.key,
@@ -100,8 +110,8 @@ def edit_header(
         Field(
             description=(
                 "Header slot key from list_page_snippets(region='header') to edit "
-                "(e.g. 'o_header' for CTA or 'o_header_text' for header text element). "
-                "Defaults to 'o_header' when texts, links, or link_classes are provided."
+                "(e.g. 'o_header', 'o_header_text', 'o_header_social_links', 'o_header_brand_name', "
+                "or 'o_header_sign_in'). Defaults to 'o_header' when slot content arguments are provided."
             ),
         ),
     ] = None,
@@ -117,15 +127,24 @@ def edit_header(
         dict[str, str] | None,
         Field(description="Link field IDs and allowlisted Odoo/Bootstrap button or link classes for the selected header slot."),
     ] = None,
+    duplicate_items: Annotated[
+        list[str] | None,
+        Field(description="Repeatable item IDs to duplicate inside the selected header slot."),
+    ] = None,
+    remove_items: Annotated[
+        list[str] | None,
+        Field(description="Sub-element IDs (e.g. link_N or text_N) to remove from the selected header slot."),
+    ] = None,
     database: Database = None,
 ) -> dict:
     """Edit Odoo 18 website header options and editable header slots through protected APIs."""
-    if not any((options, texts, links, link_classes)):
-        raise ValueError("provide options, texts, links, and/or link_classes")
+    has_slot_edits = any((texts, links, link_classes, duplicate_items, remove_items))
+    if not options and not has_slot_edits:
+        raise ValueError("provide options, texts, links, link_classes, duplicate_items, and/or remove_items")
     website, url, _ = context._editor_target(None, None, website_id, database)
     header_slots = {s.key: s for s in context._structural_slots_for_region("header")}
     selected_slot: context.StructuralViewSlot | None = None
-    if any((texts, links, link_classes)) or slot is not None:
+    if has_slot_edits or slot is not None:
         slot_key = slot or "o_header"
         selected_slot = header_slots.get(slot_key)
         if selected_slot is None:
@@ -141,7 +160,7 @@ def edit_header(
             else {}
         )
         slot_result: dict[str, Any] = {"texts": []}
-        if selected_slot is not None and any((texts, links, link_classes)):
+        if selected_slot is not None and has_slot_edits:
             slot_result = _edit_structural_slot(
                 selected_slot,
                 website,
@@ -149,6 +168,8 @@ def edit_header(
                 texts=texts,
                 links=links,
                 link_classes=link_classes,
+                duplicate_items=duplicate_items,
+                remove_items=remove_items,
             )
     return {
         "website_id": website,
@@ -258,8 +279,8 @@ def edit_footer(
                 raise ValueError(
                     f"unknown footer slot {slot!r}; choose one of {sorted(footer_slots)}"
                 )
-            if any((item, images, background_images, duplicate_items, remove_items, device_visibility, spacing, text_align, text_styles, text_tags)):
-                raise ValueError("footer slot editing supports options, texts, links, and link_classes only")
+            if any((item, images, background_images, device_visibility, spacing, text_align, text_styles, text_tags)):
+                raise ValueError("footer slot editing supports options, texts, links, link_classes, duplicate_items, and remove_items only")
             applied_opts = _apply_footer_global_options(api, catalog, options, website, database) if options else {}
             slot_result = (
                 _edit_structural_slot(
@@ -269,8 +290,10 @@ def edit_footer(
                     texts=texts,
                     links=links,
                     link_classes=link_classes,
+                    duplicate_items=duplicate_items,
+                    remove_items=remove_items,
                 )
-                if any((texts, links, link_classes))
+                if any((texts, links, link_classes, duplicate_items, remove_items))
                 else {"slot": selected_slot.key, "texts": []}
             )
             return {

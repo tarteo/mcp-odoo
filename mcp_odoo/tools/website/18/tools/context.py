@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -148,6 +149,7 @@ class StructuralViewSlot:
     optional: bool = False
     require_active: bool = False
     global_options: bool = False
+    variant_param: str | None = None
 
 
 STRUCTURAL_VIEW_SLOTS: dict[str, StructuralViewSlot] = {
@@ -158,6 +160,7 @@ STRUCTURAL_VIEW_SLOTS: dict[str, StructuralViewSlot] = {
             region="header",
             view_key="website.header_call_to_action",
             xpaths=("//section",),
+            label="Header Call to Action",
             global_options=True,
         ),
         StructuralViewSlot(
@@ -165,6 +168,35 @@ STRUCTURAL_VIEW_SLOTS: dict[str, StructuralViewSlot] = {
             region="header",
             view_key="website.header_text_element",
             xpaths=("//t[@t-else]/div", "//li/div"),
+            label="Header Text",
+            optional=True,
+            require_active=True,
+            variant_param="_txt_elt_content",
+        ),
+        StructuralViewSlot(
+            key="o_header_social_links",
+            region="header",
+            view_key="website.header_social_links",
+            xpaths=("//div[@data-snippet]", "//li/div/div", "//li/div"),
+            label="Header Social Links",
+            optional=True,
+            require_active=True,
+        ),
+        StructuralViewSlot(
+            key="o_header_brand_name",
+            region="header",
+            view_key="website.option_header_brand_name",
+            xpaths=("//a",),
+            label="Header Brand Name",
+            optional=True,
+            require_active=True,
+        ),
+        StructuralViewSlot(
+            key="o_header_sign_in",
+            region="header",
+            view_key="portal.user_sign_in",
+            xpaths=("//a",),
+            label="Header Sign In",
             optional=True,
             require_active=True,
         ),
@@ -178,12 +210,62 @@ STRUCTURAL_VIEW_SLOTS: dict[str, StructuralViewSlot] = {
             label="Copyright",
             optional=True,
         ),
+        StructuralViewSlot(
+            key="o_footer_scrolltop",
+            region="footer",
+            view_key="website.option_footer_scrolltop",
+            xpaths=("//div[@id='o_footer_scrolltop_wrapper']",),
+            label="Scroll to Top",
+            optional=True,
+            require_active=True,
+        ),
     )
 }
 
 
 def _structural_slots_for_region(region: str) -> list[StructuralViewSlot]:
     return [slot for slot in STRUCTURAL_VIEW_SLOTS.values() if slot.region == region]
+
+
+def _active_region_variant_param(
+    region: str,
+    param_name: str,
+    website_id: int,
+    database: str | None,
+) -> str | None:
+    """Detect a QWeb t-set variant value declared by the active layout template for a region."""
+    records = _call(
+        "ir.ui.view",
+        "search_read",
+        [[
+            ("active", "=", True),
+            ("key", "like", f"website.template_{region}_%"),
+            ("arch_db", "ilike", param_name),
+            "|",
+            ("website_id", "=", website_id),
+            ("website_id", "=", False),
+        ]],
+        {
+            "fields": ["id", "arch", "website_id"],
+            "limit": 10,
+            "order": "website_id desc, priority asc, id desc",
+        },
+        database,
+    )
+    if not records:
+        return None
+    arch = str(records[0].get("arch") or "")
+    match = re.search(
+        rf't-set=["\']{re.escape(param_name)}["\'][^>]*t-valuef=["\']([A-Za-z0-9_-]+)["\']',
+        arch,
+    )
+    if match:
+        return match.group(1)
+    match = re.search(
+        rf't-set=["\']{re.escape(param_name)}["\'][^>]*t-value=["\']\'([A-Za-z0-9_-]+)\'["\']',
+        arch,
+    )
+    return match.group(1) if match else None
 
 
 def _load_structural_slot(
@@ -195,7 +277,19 @@ def _load_structural_slot(
     if slot.require_active and not view.get("active", True):
         raise ValueError(f"structural view {slot.view_key!r} is inactive")
     root = parse_view_arch(view["arch"])
-    for xpath in slot.xpaths:
+    candidate_xpaths = list(slot.xpaths)
+    if slot.variant_param:
+        try:
+            variant_val = _active_region_variant_param(slot.region, slot.variant_param, website_id, database)
+        except Exception:
+            variant_val = None
+        if variant_val:
+            candidate_xpaths = [
+                f"//t[@t-if=\"{slot.variant_param} == '{variant_val}'\"]/div",
+                f"//t[@t-elif=\"{slot.variant_param} == '{variant_val}'\"]/div",
+                *candidate_xpaths,
+            ]
+    for xpath in candidate_xpaths:
         rel_xpath = "." + xpath if xpath.startswith("//") else xpath
         matches = root.xpath(rel_xpath)
         if matches:

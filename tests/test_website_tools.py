@@ -1204,6 +1204,65 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             chosen = website_18.context._page_record(None, "/", None, None)
         self.assertEqual(chosen["id"], 4)
 
+    def test_additional_structural_slots_and_header_text_variant_resolution(self) -> None:
+        social_root = parse_view_arch(
+            '<t><li><div class="o_header_social_links">'
+            '<div class="s_social_media" data-snippet="s_social_media">'
+            '<a href="/website/social/facebook"><i class="fa fa-facebook"/></a>'
+            '<a href="/website/social/twitter"><i class="fa fa-twitter"/></a>'
+            '</div></div></li></t>'
+        )
+        brand_root = parse_view_arch('<t><a href="/" class="navbar-brand">My Website</a></t>')
+        signin_root = parse_view_arch('<t><li><a t-attf-href="/web/login">Sign in</a></li></t>')
+        scrolltop_root = parse_view_arch(
+            '<t><div id="o_footer_scrolltop_wrapper"><a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a></div></t>'
+        )
+        variant_txt_root = parse_view_arch(
+            '<t><li>'
+            '<t t-if="_txt_elt_content == \'sentence\'"><div class="s_text_block"><small>Free Shipping</small></div></t>'
+            '<t t-else=""><div class="s_text_block"><a href="tel:+1">+1</a></div></t>'
+            '</li></t>'
+        )
+        views = {
+            "website.header_social_links": {"id": 101, "active": True, "arch": website_api.serialize_view(social_root)},
+            "website.option_header_brand_name": {"id": 102, "active": True, "arch": website_api.serialize_view(brand_root)},
+            "portal.user_sign_in": {"id": 103, "active": True, "arch": website_api.serialize_view(signin_root)},
+            "website.option_footer_scrolltop": {"id": 104, "active": True, "arch": website_api.serialize_view(scrolltop_root)},
+            "website.header_text_element": {"id": 105, "active": True, "arch": website_api.serialize_view(variant_txt_root)},
+        }
+        api = MagicMock()
+        api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._find_website_view_by_key",
+                side_effect=lambda key, wid, db: views[key],
+            ),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._active_region_variant_param",
+                return_value="sentence",
+            ),
+            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+        ):
+            website_18.edit_header(slot="o_header_social_links", remove_items=["link_1"])
+            website_18.edit_header(slot="o_header_brand_name", texts={"text_0": "UBports"})
+            website_18.edit_header(slot="o_header_sign_in", texts={"text_0": "Log in"})
+            website_18.edit_footer(slot="o_footer_scrolltop", link_classes={"link_0": "btn btn-secondary rounded-circle"})
+            _, _, variant_el, variant_xpath = website_18.context._load_structural_slot(
+                website_18.context.STRUCTURAL_VIEW_SLOTS["o_header_text"], 1, None
+            )
+
+        self.assertEqual(save_section.call_count, 4)
+        self.assertEqual(save_section.call_args_list[0].args[0], 101)
+        self.assertEqual(len(save_section.call_args_list[0].args[1].xpath(".//a")), 1)
+        self.assertEqual(save_section.call_args_list[1].args[0], 102)
+        self.assertEqual(save_section.call_args_list[2].args[0], 103)
+        self.assertEqual(save_section.call_args_list[3].args[0], 104)
+        self.assertIn("btn-secondary", save_section.call_args_list[3].args[1].xpath(".//a")[0].get("class"))
+        self.assertIn("sentence", variant_xpath)
+        self.assertIn("Free Shipping", website_api.serialize_view(variant_el))
+
     def test_image_snippet_on_built_metadata_replaces_placeholder_with_img(self) -> None:
         config = parse_config(
             {
