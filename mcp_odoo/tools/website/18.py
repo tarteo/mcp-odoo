@@ -6,11 +6,15 @@ the same menu, page, publication, theme, and asset methods as the UI.
 
 from __future__ import annotations
 
+import json
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal, TypeVar
 
+from mcp.server.fastmcp import Image
+from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 from .. import odoo_versions, tool_name
@@ -22,8 +26,14 @@ from ...website_browser import WebsiteBrowser
 _cfg = config
 _call = call
 _call_public = call_public
-_EDITOR_LOCKS: dict[tuple[int, str, str | None], threading.Lock] = {}
+_EDITOR_LOCKS: dict[tuple[int, str], threading.Lock] = {}
 _EDITOR_LOCKS_GUARD = threading.Lock()
+_BrowserResult = TypeVar("_BrowserResult")
+_SCREENSHOT_VIEWPORTS = {
+    "desktop": (1440, 1000),
+    "tablet": (1024, 900),
+    "mobile": (390, 844),
+}
 
 WebsiteId = Annotated[
     int | None,
@@ -154,9 +164,23 @@ def _browser(database: str | None) -> WebsiteBrowser:
     return WebsiteBrowser(_cfg().instance, database)
 
 
+def _run_browser(
+    database: str | None,
+    operation: Callable[[WebsiteBrowser], _BrowserResult],
+) -> _BrowserResult:
+    """Run Playwright's synchronous API outside FastMCP's asyncio loop."""
+    def run() -> _BrowserResult:
+        with _browser(database) as browser:
+            return operation(browser)
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mcp-odoo-browser") as executor:
+        return executor.submit(run).result()
+
+
 @contextmanager
-def _editor_lock(website_id: int, page_url: str, database: str | None):
-    key = (website_id, page_url, database)
+def _editor_lock(website_id: int, page_url: str, _database: str | None):
+    """Serialize editor work, including equivalent database argument forms."""
+    key = (website_id, page_url)
     with _EDITOR_LOCKS_GUARD:
         lock = _EDITOR_LOCKS.setdefault(key, threading.Lock())
     with lock:
@@ -177,6 +201,87 @@ def _call_ui_void(*args: Any, **kwargs: Any) -> None:
             raise
 
 
+@tool_name("screenshot_page")
+@odoo_versions("18.0")
+def screenshot_page(
+    page_id: PageId = None,
+    page_url: PageUrl = None,
+    website_id: WebsiteId = None,
+    viewport: Annotated[
+        Literal["desktop", "tablet", "mobile"],
+        Field(description="Responsive viewport preset."),
+    ] = "desktop",
+    width: Annotated[
+        int | None,
+        Field(description="Custom viewport width. Must be provided together with height."),
+    ] = None,
+    height: Annotated[
+        int | None,
+        Field(description="Custom viewport height. Must be provided together with width."),
+    ] = None,
+    full_page: Annotated[bool, Field(description="Capture the entire scrollable page.")] = False,
+    snippet: Annotated[
+        str | None,
+        Field(description="Optional snippet technical key to capture instead of the whole page."),
+    ] = None,
+    occurrence: SnippetOccurrence = 0,
+    settle_ms: Annotated[
+        int,
+        Field(description="Additional render wait after images and fonts are ready, in milliseconds."),
+    ] = 750,
+    database: Database = None,
+) -> CallToolResult:
+    """Capture an authenticated Odoo page or semantic snippet as inline PNG content for visual verification."""
+    if (width is None) != (height is None):
+        raise ValueError("width and height must be provided together")
+    if width is None:
+        width, height = _SCREENSHOT_VIEWPORTS[viewport]
+    if width < 320 or width > 2560:
+        raise ValueError("width must be between 320 and 2560 pixels")
+    if height < 240 or height > 2160:
+        raise ValueError("height must be between 240 and 2160 pixels")
+    if settle_ms < 0 or settle_ms > 15_000:
+        raise ValueError("settle_ms must be between 0 and 15000")
+    if occurrence < 0:
+        raise ValueError("occurrence must not be negative")
+    if snippet is not None and full_page:
+        raise ValueError("full_page cannot be used together with snippet")
+
+    website, url, page = _editor_target(page_id, page_url, website_id, database)
+    if page is None:
+        raise ValueError("page_id or page_url is required")
+    def capture(browser: WebsiteBrowser) -> tuple[bytes, dict[str, Any]]:
+        return browser.capture_page_screenshot(
+            website,
+            url,
+            width,
+            height,
+            full_page,
+            snippet,
+            occurrence,
+            settle_ms,
+        )
+
+    with _editor_lock(website, url, database):
+        image_data, capture_result = _run_browser(database, capture)
+
+    metadata = {
+        "website_id": website,
+        "page_id": page["id"],
+        "page_url": url,
+        "page_name": page.get("name"),
+        "published": bool(page.get("website_published")),
+        **capture_result,
+    }
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=json.dumps(metadata, indent=2)),
+            Image(data=image_data, format="png").to_image_content(),
+        ],
+        structuredContent=metadata,
+    )
+
+
 @tool_name("list_snippets")
 @odoo_versions("18.0")
 def list_snippets(
@@ -191,9 +296,13 @@ def list_snippets(
     if limit < 1 or limit > 1000:
         raise ValueError("limit must be between 1 and 1000")
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def list_in_editor(browser: WebsiteBrowser) -> list[dict]:
         browser.open_editor(website, url)
-        snippets = browser.list_snippets(search=search, limit=limit)
+        return browser.list_snippets(search=search, limit=limit)
+
+    with _editor_lock(website, url, database):
+        snippets = _run_browser(database, list_in_editor)
     return {
         "website_id": website,
         "page_url": url,
@@ -214,9 +323,13 @@ def list_page_snippets(
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def inspect_page(browser: WebsiteBrowser) -> list[dict]:
         browser.open_editor(website, url)
-        snippets = browser.page_snippets()
+        return browser.page_snippets()
+
+    with _editor_lock(website, url, database):
+        snippets = _run_browser(database, inspect_page)
     return {"website_id": website, "page_id": page["id"], "page_url": url, "snippets": snippets}
 
 
@@ -286,9 +399,10 @@ def insert_snippet(
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def insert_in_editor(browser: WebsiteBrowser) -> dict:
         browser.open_editor(website, url)
-        result = browser.insert_snippet(
+        return browser.insert_snippet(
             snippet,
             target_snippet,
             target_occurrence,
@@ -301,6 +415,9 @@ def insert_snippet(
             duplicate_items,
             remove_items,
         )
+
+    with _editor_lock(website, url, database):
+        result = _run_browser(database, insert_in_editor)
     return {"website_id": website, "page_id": page["id"], "page_url": url, **result}
 
 
@@ -324,9 +441,10 @@ def edit_snippet(
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def edit_in_editor(browser: WebsiteBrowser) -> dict:
         browser.open_editor(website, url)
-        result = browser.edit_snippet(
+        return browser.edit_snippet(
             snippet,
             occurrence,
             options,
@@ -336,6 +454,9 @@ def edit_snippet(
             duplicate_items,
             remove_items,
         )
+
+    with _editor_lock(website, url, database):
+        result = _run_browser(database, edit_in_editor)
     return {"website_id": website, "page_id": page["id"], "page_url": url, **result}
 
 
@@ -353,9 +474,13 @@ def remove_snippet(
     website, url, page = _editor_target(page_id, page_url, website_id, database)
     if page is None:
         raise ValueError("page_id or page_url is required")
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def remove_in_editor(browser: WebsiteBrowser) -> None:
         browser.open_editor(website, url)
         browser.remove_snippet(snippet, occurrence)
+
+    with _editor_lock(website, url, database):
+        _run_browser(database, remove_in_editor)
     return {
         "website_id": website,
         "page_id": page["id"],
@@ -379,9 +504,13 @@ def list_customize_options(
 ) -> dict:
     """Inspect the live Odoo 18 Customize panel and return semantic option IDs, current values, and UI choices."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def inspect_options(browser: WebsiteBrowser) -> list[dict]:
         browser.open_editor(website, url)
-        options = browser.list_customize_options(snippet, occurrence, search)
+        return browser.list_customize_options(snippet, occurrence, search)
+
+    with _editor_lock(website, url, database):
+        options = _run_browser(database, inspect_options)
     return {
         "website_id": website,
         "page_id": page and page["id"],
@@ -407,15 +536,20 @@ def apply_customize_options(
     if not options:
         raise ValueError("options must not be empty")
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def apply_in_editor(browser: WebsiteBrowser) -> dict[str, Any]:
         browser.open_editor(website, url)
         if snippet is not None:
             browser._select_snippet(snippet, occurrence)
         else:
             browser.page.locator(".o_we_customize_theme_btn").click()
             browser.page.wait_for_timeout(800)
-        applied = browser.apply_customize_options(options)
+        applied_values = browser.apply_customize_options(options)
         browser.save()
+        return applied_values
+
+    with _editor_lock(website, url, database):
+        applied = _run_browser(database, apply_in_editor)
     return {
         "website_id": website,
         "page_id": page and page["id"],
@@ -942,9 +1076,13 @@ def list_theme_options(
 ) -> dict:
     """List live Odoo 18 Theme controls plus available website themes for switch_theme."""
     website, url, page = _editor_target(page_id, page_url, website_id, database)
-    with _editor_lock(website, url, database), _browser(database) as browser:
+
+    def inspect_theme_options(browser: WebsiteBrowser) -> list[dict]:
         browser.open_editor(website, url)
-        options = browser.list_customize_options(None, 0, search)
+        return browser.list_customize_options(None, 0, search)
+
+    with _editor_lock(website, url, database):
+        options = _run_browser(database, inspect_theme_options)
     themes = _available_themes(database)
     website_record = _read_one("website", website, ["theme_id"], database)
     current_theme_id = _m2o_id(website_record.get("theme_id"))
@@ -1074,6 +1212,7 @@ def switch_theme(
 
 
 WEBSITE_18_TOOLS = (
+    screenshot_page,
     list_snippets,
     list_page_snippets,
     insert_snippet,

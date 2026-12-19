@@ -153,8 +153,9 @@ Decorator order does not matter. Without `@tool_name`, the Python function name 
 
 ## Website designer
 
-Enable only the website tools needed for the MCP client. Snippet and customization tools are available only for a connection with `version: "18.0"`.
+Enable only the website tools needed for the MCP client. Website screenshot, snippet, and customization tools are available only for a connection with `version: "18.0"`.
 
+- `screenshot_page`
 - `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
 - `list_customize_options` and `apply_customize_options`
 - `list_menus`, `add_menu`, `edit_menu`, `move_menu`, and `remove_menu`
@@ -162,6 +163,8 @@ Enable only the website tools needed for the MCP client. Snippet and customizati
 - `list_theme_options`, `set_theme_options`, and `switch_theme`
 
 Snippet tools use a headless Playwright browser and the same Odoo controls as a designer: block drag/drop, legal editor insertion zones, typing, media and link dialogs, option inputs/selects, duplicate/remove controls, and the editor Save button. They never accept raw `arch`, `arch_db`, HTML, XML, XPath, or CSS selectors. `list_page_snippets` provides semantic text/link/image field IDs, while existing snippets are addressed by technical snippet key and zero-based occurrence on the page.
+
+`screenshot_page` provides visual verification without exposing a generic browser surface. It captures a page in authenticated public-preview mode, with `desktop`, `tablet`, or `mobile` viewport presets, optional custom dimensions, and `full_page` support. A semantic snippet key plus occurrence can capture just one inserted block. The tool returns inline PNG image content and JSON metadata. It waits for Odoo assets, fonts, and images, and enforces limits on screenshot dimensions and encoded size. Treat screenshots as sensitive because they can include unpublished content.
 
 For a typical edit:
 
@@ -171,6 +174,7 @@ For a typical edit:
 4. `insert_snippet`; use `before`, `after`, or `inside` with `target_snippet` for a semantic placement. Odoo exposes only legal `data-drop-near` / `data-drop-in` zones and rejects illegal placement.
 5. `list_page_snippets` to discover text, link, image, and repeatable-item IDs.
 6. `edit_snippet` to change those fields or use Odoo's duplicate/remove controls for repeated entries.
+7. `screenshot_page` with a responsive viewport or semantic snippet target to inspect the rendered result.
 
 Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while theme switching uses `button_choose_theme` and may install an addon.
 
@@ -271,7 +275,7 @@ The server exposes a standard MCP surface.
   - `update_record` — update a record by model and record ID using a field/value mapping.
   - `delete_record` — delete a record by model and record ID. Deletion is permanent in Odoo.
   - `exec` — invoke a method by model and method name, with optional record `ids` and named `params`. For example, `exec("sale.order", "action_confirm", ids=[42])` calls the method on that order. Odoo 20's JSON-2 API accepts named method parameters; supply them in `params` rather than as positional arguments. This tool is available only when `exec` is in the whitelist and may cause arbitrary business side effects.
-  - **Website tools** — `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, and `switch_theme`. Browser-backed snippet/customization tools require `password`; model-backed menu/page/theme mutation tools still use the configured RPC account.
+  - **Website tools** — `screenshot_page`, `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, and `switch_theme`. Browser-backed screenshot/snippet/customization tools require `password`; model-backed menu/page/theme mutation tools still use the configured RPC account.
   - Registry methods — one typed tool per whitelisted `model.method` entry, named `odoo_<model>_<method>` with dots replaced by underscores. Their descriptions and input schemas come from the versioned core registry and any additional registry files listed in `registry`.
 
 - **resources/** — read-only record views:

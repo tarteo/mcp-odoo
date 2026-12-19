@@ -1,3 +1,5 @@
+import base64
+import threading
 import unittest
 from importlib import import_module
 from pathlib import Path
@@ -16,6 +18,7 @@ insert_snippet = website_18.insert_snippet
 list_pages = website_18.list_pages
 optimize_seo = website_18.optimize_seo
 publish_page = website_18.publish_page
+screenshot_page = website_18.screenshot_page
 set_theme_options = website_18.set_theme_options
 switch_theme = website_18.switch_theme
 
@@ -23,6 +26,7 @@ switch_theme = website_18.switch_theme
 class WebsiteToolRegistryTests(unittest.TestCase):
     def test_website_tools_are_registered_only_for_odoo_18(self) -> None:
         expected = {
+            "screenshot_page",
             "list_snippets",
             "list_page_snippets",
             "insert_snippet",
@@ -223,6 +227,56 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
 
 
 class WebsiteSnippetAndThemeTests(unittest.TestCase):
+    def test_browser_bridge_runs_outside_the_fastmcp_event_loop_thread(self) -> None:
+        fake = MagicMock()
+        fake.__enter__.return_value = fake
+        main_thread = threading.get_ident()
+        with patch("mcp_odoo.tools.website._website_18._browser", return_value=fake):
+            worker_thread = website_18._run_browser(
+                None, lambda browser: threading.get_ident()
+            )
+        self.assertNotEqual(worker_thread, main_thread)
+
+    def test_screenshot_returns_inline_png_and_metadata(self) -> None:
+        fake = MagicMock()
+        fake.__enter__.return_value = fake
+        png = b"\x89PNG\r\n\x1a\nimage-data"
+        fake.capture_page_screenshot.return_value = (
+            png,
+            {
+                "final_url": "https://odoo.example.com/about",
+                "viewport": {"width": 390, "height": 844},
+                "image": {"format": "png", "width": 390, "height": 844, "bytes": len(png)},
+                "full_page": False,
+                "snippet": None,
+                "occurrence": None,
+            },
+        )
+        with (
+            patch(
+                "mcp_odoo.tools.website._website_18._editor_target",
+                return_value=(1, "/about", {"id": 21, "name": "About", "website_published": True}),
+            ),
+            patch("mcp_odoo.tools.website._website_18._browser", return_value=fake),
+        ):
+            result = screenshot_page(page_id=21, viewport="mobile")
+
+        fake.capture_page_screenshot.assert_called_once_with(
+            1, "/about", 390, 844, False, None, 0, 750
+        )
+        self.assertEqual(result.structuredContent["page_id"], 21)
+        self.assertEqual(result.content[1].type, "image")
+        self.assertEqual(result.content[1].mimeType, "image/png")
+        self.assertEqual(base64.b64decode(result.content[1].data), png)
+
+    def test_screenshot_rejects_partial_or_oversized_custom_viewport(self) -> None:
+        with self.assertRaisesRegex(ValueError, "provided together"):
+            screenshot_page(page_id=21, width=400)
+        with self.assertRaisesRegex(ValueError, "between 320 and 2560"):
+            screenshot_page(page_id=21, width=300, height=500)
+        with self.assertRaisesRegex(ValueError, "full_page cannot"):
+            screenshot_page(page_id=21, full_page=True, snippet="s_text_block")
+
     def test_insert_snippet_uses_browser_editor_only(self) -> None:
         fake = MagicMock()
         fake.__enter__.return_value = fake

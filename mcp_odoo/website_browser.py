@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -135,6 +136,19 @@ class WebsiteBrowser:
                 + (f": {detail}" if detail else "; check password and user access")
             )
 
+    def open_page(self, website_id: int, page_url: str = "/") -> None:
+        """Open an authenticated public website page without editor chrome."""
+        path = page_url or "/"
+        if not path.startswith("/"):
+            path = "/" + path
+        url = f"{self._base_url}/website/force/{website_id}?path={quote(path, safe='')}"
+        self.page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+        if self.page.locator('input[name="login"]').count():
+            raise WebsiteBrowserError("Odoo website session expired before opening the page")
+        self.frame = self.page.main_frame
+        self.page.locator("body").wait_for(state="visible", timeout=30_000)
+        self.page.locator("#wrap").wait_for(state="attached", timeout=30_000)
+
     def open_editor(self, website_id: int, page_url: str = "/") -> None:
         path = page_url or "/"
         if not path.startswith("/"):
@@ -156,6 +170,113 @@ class WebsiteBrowser:
         if self.frame is None:
             raise WebsiteBrowserError("Odoo editor opened but its editable page frame was not found")
         self.frame.locator("#wrap").wait_for(state="visible", timeout=30_000)
+
+    def capture_page_screenshot(
+        self,
+        website_id: int,
+        page_url: str,
+        width: int,
+        height: int,
+        full_page: bool,
+        snippet: str | None,
+        occurrence: int,
+        settle_ms: int,
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Capture a stable public preview after loading Odoo website assets."""
+        self.page.set_viewport_size({"width": width, "height": height})
+        self.open_page(website_id, page_url)
+        target = None
+        if snippet is not None:
+            target = self._snippet_root(snippet, occurrence)
+            target.scroll_into_view_if_needed()
+
+        self.page.wait_for_timeout(settle_ms)
+        if full_page and target is None:
+            page_height = self.page.evaluate(
+                "() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)"
+            )
+            if page_height > 16_384 or width * page_height > 24_000_000:
+                raise WebsiteBrowserError(
+                    f"full-page screenshot dimensions {width}x{page_height} exceed inline image limits"
+                )
+            position = 0
+            while position < page_height:
+                self.page.evaluate("y => window.scrollTo(0, y)", position)
+                self.page.wait_for_timeout(120)
+                position += max(height // 2, 200)
+            self.page.evaluate("() => window.scrollTo(0, 0)")
+            self.page.wait_for_timeout(200)
+
+        self.page.evaluate(
+            """async () => {
+                if (document.fonts?.ready) await document.fonts.ready;
+                const images = [...document.images].filter(img => !img.complete);
+                await Promise.all(images.map(img => {
+                    if (!img.decode) return Promise.resolve();
+                    return img.decode().catch(() => undefined);
+                }));
+            }"""
+        )
+
+        screenshot_width = width
+        screenshot_height = height
+        if target is not None:
+            box = target.bounding_box()
+            if not box:
+                raise WebsiteBrowserError("the selected snippet is not visible")
+            screenshot_width = max(1, round(box["width"]))
+            screenshot_height = max(1, round(box["height"]))
+        elif full_page:
+            screenshot_width = width
+            screenshot_height = int(
+                self.page.evaluate(
+                    "() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)"
+                )
+            )
+
+        if screenshot_width > 16_384 or screenshot_height > 16_384:
+            raise WebsiteBrowserError(
+                f"screenshot dimensions {screenshot_width}x{screenshot_height} exceed 16384 px"
+            )
+        if screenshot_width * screenshot_height > 24_000_000:
+            raise WebsiteBrowserError(
+                f"screenshot dimensions {screenshot_width}x{screenshot_height} exceed the 24 MP limit"
+            )
+
+        options = {"type": "png", "animations": "disabled", "caret": "hide"}
+        if target is not None:
+            data = target.screenshot(**options)
+        else:
+            data = self.page.screenshot(full_page=full_page, **options)
+        if len(data) > 8 * 1024 * 1024:
+            raise WebsiteBrowserError(
+                f"screenshot is {len(data)} bytes, exceeding the 8 MiB inline image limit"
+            )
+        if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+            raise WebsiteBrowserError("Playwright did not return a valid PNG screenshot")
+        screenshot_width, screenshot_height = struct.unpack(">II", data[16:24])
+        if screenshot_width > 16_384 or screenshot_height > 16_384:
+            raise WebsiteBrowserError(
+                f"screenshot dimensions {screenshot_width}x{screenshot_height} exceed 16384 px"
+            )
+        if screenshot_width * screenshot_height > 24_000_000:
+            raise WebsiteBrowserError(
+                f"screenshot dimensions {screenshot_width}x{screenshot_height} exceed the 24 MP limit"
+            )
+
+        return data, {
+            "final_url": self.page.url,
+            "viewport": {"width": width, "height": height},
+            "image": {
+                "format": "png",
+                "width": screenshot_width,
+                "height": screenshot_height,
+                "bytes": len(data),
+            },
+            "full_page": full_page if target is None else False,
+            "snippet": snippet,
+            "occurrence": occurrence if snippet is not None else None,
+        }
 
     def list_snippets(self, search: str | None = None, limit: int = 500) -> list[dict]:
         panel_cards = self.page.locator("#oe_snippets .oe_snippet")
