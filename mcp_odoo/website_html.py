@@ -33,6 +33,40 @@ _ALLOWED_SPACING_CLASSES = frozenset(
 _ALLOWED_GRAYSCALE_CLASSES = frozenset(
     {f"{prefix}-{shade}" for prefix in ("text", "bg") for shade in range(100, 1000, 100)}
 )
+_ALLOWED_ANIMATION_CLASSES = frozenset(
+    {
+        "o_animated_text",
+        "o_animate",
+        "o_animate_on_scroll",
+        "o_animate_out",
+        "o_animate_both_scroll",
+        "o_animate_preview",
+        "o_anim_fade_in",
+        "o_anim_fade_out",
+        "o_anim_slide_in",
+        "o_anim_bounce_in",
+        "o_anim_rotate_in",
+        "o_anim_zoom_out",
+        "o_anim_zoom_in",
+        "o_anim_flash",
+        "o_anim_pulse",
+        "o_anim_shake",
+        "o_anim_tada",
+        "o_anim_flip_in_x",
+        "o_anim_flip_in_y",
+        "o_anim_from_right",
+        "o_anim_from_left",
+        "o_anim_from_bottom",
+        "o_anim_from_top",
+        "o_anim_from_top_right",
+        "o_anim_from_top_left",
+        "o_anim_from_bottom_right",
+        "o_anim_from_bottom_left",
+    }
+)
+_ANIMATION_TIME_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)(?:s|ms)$", re.IGNORECASE)
+_ANIMATION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)$")
+_SCROLL_ZONE_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)%?$")
 _ALLOWED_SPAN_CLASSES = frozenset(
     {
         "text-o-color-1",
@@ -99,7 +133,7 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "o_force_ltr",
         "o_translate_inline",
     }
-) | _ALLOWED_SPACING_CLASSES | _ALLOWED_GRAYSCALE_CLASSES
+) | _ALLOWED_SPACING_CLASSES | _ALLOWED_GRAYSCALE_CLASSES | _ALLOWED_ANIMATION_CLASSES
 _ALLOWED_LINK_CLASSES = (
     frozenset(
         {
@@ -146,6 +180,32 @@ def _filter_classes(raw: str | None, allowed: frozenset[str], *, allow_fa: bool 
     return result
 
 
+def _filter_animation_style(raw: str | None) -> str:
+    kept: dict[str, str] = {}
+    for declaration in (raw or "").split(";"):
+        prop, separator, value = declaration.partition(":")
+        if not separator:
+            continue
+        name = prop.strip().casefold()
+        val = value.strip()
+        if name in {"animation-delay", "animation-duration"}:
+            if _ANIMATION_TIME_RE.match(val):
+                kept[name] = val.lower()
+        elif name == "--wanim-intensity":
+            if _ANIMATION_NUMBER_RE.match(val) and 1.0 <= float(val) <= 100.0:
+                kept[name] = val
+    return "; ".join(f"{name}: {val}" for name, val in kept.items())
+
+
+def _filter_scroll_zone(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    val = raw.strip()
+    if _SCROLL_ZONE_RE.match(val) and 0.0 <= float(val.rstrip("%")) <= 100.0:
+        return val
+    return None
+
+
 def _append_text(element: etree._Element, text: str | None) -> None:
     if not text:
         return
@@ -181,6 +241,14 @@ def _copy_contents(
                 classes = _filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
                 if classes:
                     copied.set("class", " ".join(classes))
+                if "o_animated_text" in classes or "o_animate" in classes:
+                    style = _filter_animation_style(child.get("style"))
+                    if style:
+                        copied.set("style", style)
+                    for attr in ("data-scroll-zone-start", "data-scroll-zone-end"):
+                        zone = _filter_scroll_zone(child.get(attr))
+                        if zone is not None:
+                            copied.set(attr, zone)
             elif tag == "i":
                 classes = _filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
                 if classes:

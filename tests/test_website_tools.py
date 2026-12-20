@@ -396,6 +396,44 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
         self.assertFalse(snippet.xpath(".//script | .//img | .//*[@onclick] | .//*[@style]"))
 
+    def test_inline_html_allows_text_animation_markup_and_validates_styles(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><h1>Replace me</h1></section>'
+        )
+        edit_snippet_elements(
+            snippet,
+            {
+                "text_0": (
+                    '<span class="o_animated_text o_animate o_animate_on_scroll o_animate_both_scroll '
+                    'o_anim_slide_in o_anim_from_left bogus_cls" '
+                    'style="color: red; animation-delay: 0.5S; animation-duration: 1.2s; '
+                    '--wanim-intensity: 75; position: fixed" '
+                    'data-scroll-zone-start="10" data-scroll-zone-end="90%" data-evil="1">'
+                    'Animated</span>'
+                    '<span class="text-o-color-1" style="animation-duration: 1s" data-scroll-zone-start="10">'
+                    'Static</span>'
+                    '<span class="o_animated_text o_animate o_anim_fade_in" '
+                    'style="animation-delay: -1s; --wanim-intensity: 150" '
+                    'data-scroll-zone-start="150">Clamped</span>'
+                )
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+
+        heading = snippet.xpath(".//h1")[0]
+        self.assertEqual(
+            serialize_inner_html(heading),
+            '<span class="o_animated_text o_animate o_animate_on_scroll o_animate_both_scroll '
+            'o_anim_slide_in o_anim_from_left" '
+            'style="animation-delay: 0.5s; animation-duration: 1.2s; --wanim-intensity: 75" '
+            'data-scroll-zone-start="10" data-scroll-zone-end="90%">Animated</span>'
+            '<span class="text-o-color-1">Static</span>'
+            '<span class="o_animated_text o_animate o_anim_fade_in">Clamped</span>',
+        )
+
     def test_inline_html_rejects_unsafe_link_schemes(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Replace me</p></section>'
