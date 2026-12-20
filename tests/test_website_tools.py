@@ -674,6 +674,78 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(second["text_fields"][0]["align"], "left")
         self.assertEqual(second["text_fields"][0]["style"], "lead")
 
+    def test_snippet_descriptions_populate_item_col_ownership_and_subelement_spacing(self) -> None:
+        page = parse_view_arch(
+            """<t><div id="wrap">
+            <section class="s_key_benefits pt48 pb48" data-snippet="s_key_benefits">
+                <div class="container">
+                    <div class="row">
+                        <div class="col-lg-12 pb16">
+                            <h2>Main heading</h2>
+                        </div>
+                        <div class="col-lg-4 pt48 pb24" data-name="Benefit">
+                            <img src="/a.png" alt="A"/>
+                            <h3>One</h3>
+                            <a href="/one" class="btn btn-primary">Read</a>
+                        </div>
+                        <div class="col-lg-4 pt48 pb24 d-none d-lg-block o_snippet_mobile_invisible" data-name="Benefit">
+                            <img src="/b.png" alt="B"/>
+                            <h3>Two</h3>
+                            <a href="/two" class="btn btn-secondary">Read</a>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            </div></t>"""
+        )
+        desc = snippet_descriptions(page)[0]
+        # Heading in col_0 (col-lg-12, not a named Benefit repeatable item -> item_id=item_0 because multi-col row)
+        self.assertEqual(desc["text_fields"][0]["col_id"], "col_0")
+        self.assertEqual(desc["text_fields"][0]["item_id"], "item_0")
+        self.assertEqual(desc["text_fields"][1]["col_id"], "col_1")
+        self.assertEqual(desc["text_fields"][1]["item_id"], "item_1")
+        self.assertEqual(desc["links"][0]["col_id"], "col_1")
+        self.assertEqual(desc["links"][0]["item_id"], "item_1")
+        self.assertEqual(desc["images"][1]["col_id"], "col_2")
+        self.assertEqual(desc["images"][1]["item_id"], "item_2")
+
+        self.assertEqual(desc["columns"][0]["spacing"], {"bottom": 16})
+        self.assertNotIn("device_visibility", desc["columns"][0])
+        self.assertEqual(desc["columns"][1]["spacing"], {"top": 48, "bottom": 24})
+        self.assertEqual(desc["columns"][2]["device_visibility"], "desktop")
+
+        self.assertEqual(desc["repeatable_items"][1]["spacing"], {"top": 48, "bottom": 24})
+        self.assertNotIn("device_visibility", desc["repeatable_items"][1])
+        self.assertEqual(desc["repeatable_items"][2]["device_visibility"], "desktop")
+
+    def test_snippet_descriptions_distinguish_nested_item_from_enclosing_column(self) -> None:
+        page = parse_view_arch(
+            """<t><div id="wrap">
+            <section class="s_custom pt32 pb32" data-snippet="s_custom">
+                <div class="container">
+                    <div class="row">
+                        <div class="col-lg-12 pt16 pb16">
+                            <div data-name="Card" class="pt8 pb8"><p>Card A</p><a href="/a">A</a><img src="/a.png"/></div>
+                            <div data-name="Card" class="pb8 d-lg-none o_snippet_desktop_invisible"><p>Card B</p></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            </div></t>"""
+        )
+        desc = snippet_descriptions(page)[0]
+        self.assertEqual(desc["text_fields"][0]["item_id"], "item_0")
+        self.assertEqual(desc["text_fields"][0]["col_id"], "col_0")
+        self.assertEqual(desc["text_fields"][2]["item_id"], "item_1")
+        self.assertEqual(desc["text_fields"][2]["col_id"], "col_0")
+        self.assertEqual(desc["links"][0]["item_id"], "item_0")
+        self.assertEqual(desc["links"][0]["col_id"], "col_0")
+        self.assertEqual(desc["images"][0]["item_id"], "item_0")
+        self.assertEqual(desc["images"][0]["col_id"], "col_0")
+        self.assertEqual(desc["repeatable_items"][0]["spacing"], {"top": 8, "bottom": 8})
+        self.assertEqual(desc["repeatable_items"][1]["spacing"], {"bottom": 8})
+        self.assertEqual(desc["repeatable_items"][1]["device_visibility"], "mobile")
+
     def test_background_images_are_discovered_and_updated_without_changing_other_styles(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_carousel"><div class="carousel-item oe_img_bg" '

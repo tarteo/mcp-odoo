@@ -443,6 +443,22 @@ def _extract_text_style(element: etree._Element) -> str | None:
     return style
 
 
+def _enclosing_owner_id(
+    element: etree._Element,
+    owner_map: dict[int, str],
+    stop_at: etree._Element,
+) -> str | None:
+    current: etree._Element | None = element
+    while current is not None:
+        owner_id = owner_map.get(id(current))
+        if owner_id is not None:
+            return owner_id
+        if current is stop_at:
+            break
+        current = current.getparent()
+    return None
+
+
 def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[dict[str, Any]]:
     wrap = page_wrap(root)
     occurrences: dict[str, int] = {}
@@ -452,6 +468,15 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
         key = str(snippet.get("data-snippet"))
         occurrence = occurrences.get(key, 0)
         occurrences[key] = occurrence + 1
+        repeatable_pairs = _repeatable_elements(snippet)
+        col_elements = _column_elements(snippet)
+        item_id_by_node = {
+            id(el): f"item_{index}" for index, (el, _) in enumerate(repeatable_pairs)
+        }
+        col_id_by_node = {
+            id(col): f"col_{index}" for index, col in enumerate(col_elements)
+        }
+
         text_fields: list[dict[str, Any]] = []
         text_nodes = [node for node in snippet.iter() if _is_text_node(node)]
         for field_index, element in enumerate(text_nodes):
@@ -470,36 +495,46 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
             style = _extract_text_style(element)
             if style is not None:
                 entry["style"] = style
+            item_id = _enclosing_owner_id(element, item_id_by_node, snippet)
+            if item_id is not None:
+                entry["item_id"] = item_id
+            col_id = _enclosing_owner_id(element, col_id_by_node, snippet)
+            if col_id is not None:
+                entry["col_id"] = col_id
             text_fields.append(entry)
 
         links = []
         for dom_index, link in enumerate(snippet.xpath("descendant-or-self::a[@href]")):
             if _hidden(link):
                 continue
-            links.append(
-                {
-                    "id": f"link_{len(links)}",
-                    "dom_index": dom_index,
-                    "label": _element_text(link).strip() or link.get("aria-label") or "",
-                    "value": link.get("href") or "",
-                    "classes": link.get("class") or "",
-                    "item_id": None,
-                }
-            )
+            link_entry: dict[str, Any] = {
+                "id": f"link_{len(links)}",
+                "dom_index": dom_index,
+                "label": _element_text(link).strip() or link.get("aria-label") or "",
+                "value": link.get("href") or "",
+                "classes": link.get("class") or "",
+                "item_id": _enclosing_owner_id(link, item_id_by_node, snippet),
+            }
+            col_id = _enclosing_owner_id(link, col_id_by_node, snippet)
+            if col_id is not None:
+                link_entry["col_id"] = col_id
+            links.append(link_entry)
 
         images = []
         for dom_index, image in enumerate(snippet.xpath("descendant-or-self::img")):
             if _hidden(image):
                 continue
-            images.append(
-                {
-                    "id": f"image_{len(images)}",
-                    "dom_index": dom_index,
-                    "value": image.get("src") or "",
-                    "alt": image.get("alt") or "",
-                    "item_id": None,
-                }
-            )
+            image_entry: dict[str, Any] = {
+                "id": f"image_{len(images)}",
+                "dom_index": dom_index,
+                "value": image.get("src") or "",
+                "alt": image.get("alt") or "",
+                "item_id": _enclosing_owner_id(image, item_id_by_node, snippet),
+            }
+            col_id = _enclosing_owner_id(image, col_id_by_node, snippet)
+            if col_id is not None:
+                image_entry["col_id"] = col_id
+            images.append(image_entry)
 
         background_images = []
         for dom_index, element in enumerate(_background_image_nodes(snippet)):
@@ -511,22 +546,30 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
                 }
             )
 
-        repeatable_pairs = _repeatable_elements(snippet)
-        repeatable: list[dict[str, Any]] = [
-            {
+        repeatable: list[dict[str, Any]] = []
+        for index, (el, name) in enumerate(repeatable_pairs):
+            rep_entry: dict[str, Any] = {
                 "id": f"item_{index}",
                 "name": name,
                 "dom_index": index,
+                "spacing": _extract_snippet_spacing(el),
             }
-            for index, (_, name) in enumerate(repeatable_pairs)
-        ]
-        columns: list[dict[str, Any]] = [
-            {
+            rep_vis = _extract_device_visibility(el)
+            if rep_vis != "all":
+                rep_entry["device_visibility"] = rep_vis
+            repeatable.append(rep_entry)
+
+        columns: list[dict[str, Any]] = []
+        for index, col in enumerate(col_elements):
+            col_entry: dict[str, Any] = {
                 "id": f"col_{index}",
                 "classes": col.get("class") or "",
+                "spacing": _extract_snippet_spacing(col),
             }
-            for index, col in enumerate(_column_elements(snippet))
-        ]
+            col_vis = _extract_device_visibility(col)
+            if col_vis != "all":
+                col_entry["device_visibility"] = col_vis
+            columns.append(col_entry)
 
         result.append(
             {
