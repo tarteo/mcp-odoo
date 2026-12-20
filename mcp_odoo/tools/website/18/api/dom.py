@@ -47,6 +47,10 @@ _SPACING_CLASS_PATTERNS: dict[str, re.Pattern[str]] = {
     "top": re.compile(r"^pt(?:\d+|-[0-5]|-auto)$"),
     "bottom": re.compile(r"^pb(?:\d+|-[0-5]|-auto)$"),
 }
+_ODOO_SPACING_CLASS_PATTERNS: dict[str, re.Pattern[str]] = {
+    "top": re.compile(r"^pt(\d+)$"),
+    "bottom": re.compile(r"^pb(\d+)$"),
+}
 _CSS_COLOR_RE = re.compile(
     r"^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([^)]+\)|transparent)$",
     re.IGNORECASE,
@@ -58,6 +62,22 @@ _TEXT_ALIGN_CLASSES = {
     "center": "text-center",
     "right": "text-end",
     "justify": "text-justify",
+}
+_TEXT_ALIGN_BY_CLASS: dict[str, str] = {
+    "text-start": "left",
+    "text-left": "left",
+    "text-center": "center",
+    "text-end": "right",
+    "text-right": "right",
+    "text-justify": "justify",
+}
+_TEXT_ALIGN_BY_CSS: dict[str, str] = {
+    "left": "left",
+    "start": "left",
+    "center": "center",
+    "right": "right",
+    "end": "right",
+    "justify": "justify",
 }
 _TEXT_STYLE_CLASSES = {
     "default": [],
@@ -73,6 +93,24 @@ _TEXT_STYLE_CLASSES = {
     "h6": ["h6-fs"],
     "lead": ["lead"],
     "small": ["small"],
+}
+_TEXT_STYLE_BY_CLASS: dict[str, str] = {
+    "display-1": "display-1",
+    "display-2": "display-2",
+    "display-3": "display-3",
+    "display-4": "display-4",
+    "display-1-fs": "display-1",
+    "display-2-fs": "display-2",
+    "display-3-fs": "display-3",
+    "display-4-fs": "display-4",
+    "h1-fs": "h1",
+    "h2-fs": "h2",
+    "h3-fs": "h3",
+    "h4-fs": "h4",
+    "h5-fs": "h5",
+    "h6-fs": "h6",
+    "lead": "lead",
+    "small": "small",
 }
 _ALL_TEXT_STYLE_CLASSES = [
     "display-1", "display-2", "display-3", "display-4",
@@ -363,6 +401,48 @@ def _is_text_node(node: etree._Element) -> bool:
     return False
 
 
+def _extract_snippet_spacing(element: etree._Element) -> dict[str, int]:
+    spacing: dict[str, int] = {}
+    for token in str(element.get("class") or "").split():
+        for edge, pattern in _ODOO_SPACING_CLASS_PATTERNS.items():
+            if match := pattern.match(token):
+                spacing[edge] = int(match.group(1))
+    return spacing
+
+
+def _extract_device_visibility(element: etree._Element) -> str:
+    classes = _classes(element)
+    if "o_snippet_mobile_invisible" in classes or {"d-none", "d-lg-block"} <= classes:
+        return "desktop"
+    if "o_snippet_desktop_invisible" in classes or ("d-lg-none" in classes and "d-none" not in classes):
+        return "mobile"
+    return "all"
+
+
+def _extract_text_align(element: etree._Element) -> str | None:
+    align: str | None = None
+    for token in str(element.get("class") or "").split():
+        if token in _TEXT_ALIGN_BY_CLASS:
+            align = _TEXT_ALIGN_BY_CLASS[token]
+    if align is not None:
+        return align
+    inline = re.sub(
+        r"\s*!important\s*$",
+        "",
+        _style_value(element.get("style"), "text-align") or "",
+        flags=re.IGNORECASE,
+    ).strip().casefold()
+    return _TEXT_ALIGN_BY_CSS.get(inline)
+
+
+def _extract_text_style(element: etree._Element) -> str | None:
+    style: str | None = None
+    for token in str(element.get("class") or "").split():
+        if token in _TEXT_STYLE_BY_CLASS:
+            style = _TEXT_STYLE_BY_CLASS[token]
+    return style
+
+
 def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[dict[str, Any]]:
     wrap = page_wrap(root)
     occurrences: dict[str, int] = {}
@@ -378,14 +458,19 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
             value = serialize_inner_html(element)
             if not value.strip():
                 continue
-            text_fields.append(
-                {
-                    "id": f"text_{len(text_fields)}",
-                    "dom_index": field_index,
-                    "tag": element.tag.casefold(),
-                    "value": value,
-                }
-            )
+            entry: dict[str, Any] = {
+                "id": f"text_{len(text_fields)}",
+                "dom_index": field_index,
+                "tag": element.tag.casefold(),
+                "value": value,
+            }
+            align = _extract_text_align(element)
+            if align is not None:
+                entry["align"] = align
+            style = _extract_text_style(element)
+            if style is not None:
+                entry["style"] = style
+            text_fields.append(entry)
 
         links = []
         for dom_index, link in enumerate(snippet.xpath("descendant-or-self::a[@href]")):
@@ -397,6 +482,7 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
                     "dom_index": dom_index,
                     "label": _element_text(link).strip() or link.get("aria-label") or "",
                     "value": link.get("href") or "",
+                    "classes": link.get("class") or "",
                     "item_id": None,
                 }
             )
@@ -450,6 +536,8 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
                 "page_index": page_index,
                 "region": region,
                 "top_level": snippet.getparent() is wrap,
+                "spacing": _extract_snippet_spacing(snippet),
+                "device_visibility": _extract_device_visibility(snippet),
                 "text_fields": text_fields,
                 "links": links,
                 "images": images,

@@ -610,7 +610,12 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         page = {"id": 21, "view_id": [50, "About"]}
         root = parse_view_arch(
             """<t><div id="wrap" class="oe_structure">
-            <section data-snippet="s_text_block" data-name="Text"><p>Hello <strong>team</strong></p><a href="/about">More</a><img src="/image" alt="Team"/></section>
+            <section class="s_text_block pt144 pb160" data-snippet="s_text_block" data-name="Text">
+                <h2 class="display-3 text-center">Title</h2>
+                <p style="text-align: right;">Hello <strong>team</strong></p>
+                <a href="/about" class="btn btn-secondary btn-lg">More</a>
+                <img src="/image" alt="Team"/>
+            </section>
             </div></t>"""
         )
         with (
@@ -624,12 +629,50 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
         snippet = result["snippets"][0]
         self.assertEqual(snippet["key"], "s_text_block")
-        self.assertEqual([field["id"] for field in snippet["text_fields"]], ["text_0", "text_1"])
-        self.assertEqual(snippet["text_fields"][0]["value"], "Hello <strong>team</strong>")
-        self.assertNotIn("formatting", snippet["text_fields"][0])
-        self.assertNotIn("ranges", snippet["text_fields"][0])
+        self.assertEqual(snippet["spacing"], {"top": 144, "bottom": 160})
+        self.assertEqual(snippet["device_visibility"], "all")
+        self.assertEqual(
+            [field["id"] for field in snippet["text_fields"]],
+            ["text_0", "text_1", "text_2"],
+        )
+        self.assertEqual(snippet["text_fields"][0]["align"], "center")
+        self.assertEqual(snippet["text_fields"][0]["style"], "display-3")
+        self.assertEqual(snippet["text_fields"][1]["value"], "Hello <strong>team</strong>")
+        self.assertEqual(snippet["text_fields"][1]["align"], "right")
+        self.assertNotIn("style", snippet["text_fields"][1])
+        self.assertNotIn("formatting", snippet["text_fields"][1])
+        self.assertNotIn("ranges", snippet["text_fields"][1])
         self.assertEqual(snippet["links"][0]["value"], "/about")
+        self.assertEqual(snippet["links"][0]["classes"], "btn btn-secondary btn-lg")
         self.assertEqual(snippet["images"][0]["alt"], "Team")
+
+    def test_snippet_descriptions_report_spacing_device_visibility_and_sparse_formatting(self) -> None:
+        page = parse_view_arch(
+            """<t><div id="wrap">
+            <section class="s_cover pt96 o_snippet_mobile_invisible d-none d-lg-block"
+                     style="padding-top: 24px !important" data-snippet="s_cover">
+                <h1 class="h2-fs">Heading</h1>
+                <p>Plain paragraph</p>
+                <a href="/go">Go</a>
+            </section>
+            <section class="s_cta pb32 o_snippet_desktop_invisible d-lg-none" data-snippet="s_cta">
+                <span class="lead text-start">Callout</span>
+            </section>
+            </div></t>"""
+        )
+        first, second = snippet_descriptions(page)
+        self.assertEqual(first["spacing"], {"top": 96})
+        self.assertEqual(first["device_visibility"], "desktop")
+        self.assertEqual(first["text_fields"][0]["style"], "h2")
+        self.assertNotIn("align", first["text_fields"][0])
+        self.assertNotIn("align", first["text_fields"][1])
+        self.assertNotIn("style", first["text_fields"][1])
+        self.assertEqual(first["links"][0]["classes"], "")
+
+        self.assertEqual(second["spacing"], {"bottom": 32})
+        self.assertEqual(second["device_visibility"], "mobile")
+        self.assertEqual(second["text_fields"][0]["align"], "left")
+        self.assertEqual(second["text_fields"][0]["style"], "lead")
 
     def test_background_images_are_discovered_and_updated_without_changing_other_styles(self) -> None:
         snippet = parse_view_arch(

@@ -107,7 +107,7 @@ def list_page_snippets(
     ] = None,
     database: Database = None,
 ) -> dict:
-    """List page or structural region blocks with semantic IDs and raw inline HTML text values."""
+    """List page or structural region blocks with semantic IDs, spacing, visibility, and text/link formatting."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
     if region == "header":
         return {
