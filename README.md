@@ -18,7 +18,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io/) server for wo
 - **Manage records** — search with Odoo domains and perform standard CRUD operations.
 - **Tool whitelist** — expose only the configured tools, including selected model methods from shared registry files, with three safe discovery/configuration tools always available.
 - **Version-aware tools** — select the implementation matching the configured Odoo version while keeping a stable MCP tool name.
-- **Website designer tools** — manage pages, menus, themes, snippets, content, and snippet customization through Odoo's protected model APIs via `odooly`. Snippet and option discovery uses `ir.ui.view.render_public_asset("website.snippets")`, and persistence uses `ir.ui.view.save` plus public website model methods.
+- **Website designer tools** — manage pages, menus, themes, snippets, content, and snippet customization using HTTP/RPC calls only (no headless browser automation) through Odoo's protected model APIs via `odooly`. Snippet and option discovery uses `ir.ui.view.render_public_asset("website.snippets")`, and persistence uses `ir.ui.view.save` plus public website model methods.
 
 ## Configuration reference
 
@@ -36,9 +36,9 @@ Set `MCP_ODOO_RC` to the full path of a different config file. A configured data
 - `url` *(required)* — base URL of the Odoo server.
 - `database` *(optional)* — default Odoo database name. If omitted, provide a `database` argument on every database operation and use a database-qualified resource URI. A per-request database overrides this default.
 - `username` *(required unless `session_id` is set)* — Odoo user account.
-- `api_key` *(optional)* — API key for that Odoo user. Used with Odoo 19/20 JSON-2 (`/json/2`) and Odoo 18 JSON-RPC (`/jsonrpc`). Treat it as a secret.
-- `password` *(optional)* — Odoo login password for Webclient (`/web`) sessions via `odooly` (recommended for Odoo 18 website designer tools so `ir.ui.view.render_public_asset("website.snippets")` runs with a bound HTTP request). Treat it as a secret.
-- `session_id` *(optional)* — authenticated Odoo Webclient `session_id` cookie value (useful when password login is disabled, e.g. OAuth/SSO/2FA). Treat it as a secret.
+- `api_key` *(optional)* — API key for that Odoo user. Used with Odoo 19/20 JSON-2 (`/json/2`) and Odoo 18 JSON-RPC (`/jsonrpc`). An API key does **not** open a Webclient (`/web`) session, so Odoo 18 website tools that fetch live page HTML (`list_page_snippets` for `header`/`footer`, `edit_header`, `edit_footer` slots/local options, and local `o_header`/`o_footer` options in `apply_customize_options`) require `password` or `session_id`. Treat it as a secret.
+- `password` *(optional)* — Odoo login password for Webclient (`/web`) sessions via `odooly`. Use `password` (or `session_id`) for Odoo 18 website designer tools; it supports both model RPC calls and HTTP page fetches, auto-renews expired sessions, and supports per-request `database` selection. Treat it as a secret.
+- `session_id` *(optional)* — authenticated Odoo Webclient `session_id` cookie value. Like `password`, it supports all model RPC calls and all Odoo 18 website designer tools (useful when password login is disabled, e.g. OAuth/SSO/2FA), but it is bound to one database and must be updated manually when the browser session expires. Treat it as a secret.
 - At least one of `api_key`, `password`, or `session_id` must be provided.
 - `version` *(required)* — Odoo version: `18.0`, `19.0`, or `20.0`.
 
@@ -153,6 +153,11 @@ Decorator order does not matter. Without `@tool_name`, the Python function name 
 
 ## Website designer
 
+> [!IMPORTANT]
+> **Use `password` or `session_id` (not `api_key` alone) when enabling website tools.**
+> Website tools operate via **HTTP/RPC calls only** (no headless browser automation). Both `password` and `session_id` open an Odoo Webclient (`/web`) session that supports every RPC call and HTTP rendered-HTML fetch. An `api_key` falls back to `/jsonrpc` without a `/web` session, causing tools that fetch live page HTML (`list_page_snippets` for `header`/`footer`, `edit_header`, `edit_footer` slot/local edits, and local `o_header`/`o_footer` options in `apply_customize_options`) to fail.
+> Prefer `password` when password login is enabled (auto-renews on expiry and supports multiple databases); use `session_id` when password login is disabled (e.g. OAuth/SSO/2FA).
+
 Enable only the website tools needed for the MCP client. Website snippet and customization tools are available only for a connection with `version: "18.0"`. Their version-specific implementation and API helpers live in `mcp_odoo/tools/website/18/`.
 
 - `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, and `remove_snippet`
@@ -183,7 +188,7 @@ For a typical edit:
 
 Menus use Odoo's `website.menu.save`; page creation uses `website.new_page`; page deletion uses `website.page.unlink` with `website_id` in context (preserving Odoo's Copy-On-Unlink behavior for multi-website generic pages) and guards the website homepage unless `allow_homepage=True`; publication uses the standard publish action; and SEO accepts only explicit Odoo SEO fields. Theme variables use `web_editor.assets.make_scss_customization`, while `get_custom_scss` reads the customized `/website/static/src/scss/user_custom_rules.scss` attachment (returning an empty string if it has not been customized yet) and `set_custom_scss` replaces its complete contents through `web_editor.assets.save_asset`, scoped to the selected website. Its optional `website_id` defaults to the first website. Treat the SCSS as trusted input: it can change the appearance of the website, and the tool does not sanitize or validate SCSS. Theme switching uses `button_choose_theme` and may install an addon. In global customization options, a single-choice website view/asset toggle may be set to `false` to disable that customization.
 
-Website tools use the configured API key and require an internal Odoo user with website editor/designer rights. Snippet metadata and options are read from Odoo's combined QWeb view architectures through protected model APIs.
+Website tools use HTTP/RPC calls only (no browser automation) via the configured Webclient session (`password` or `session_id`, or `api_key` for pure-RPC tools only) and require an internal Odoo user with website editor/designer rights. Snippet metadata and options are read from Odoo's combined QWeb view architectures through protected model APIs.
 
 Playwright MCP can be used separately to confirm the visual result.
 
@@ -280,7 +285,7 @@ The server exposes a standard MCP surface.
   - `update_record` — update a record by model and record ID using a field/value mapping.
   - `delete_record` — delete a record by model and record ID. Deletion is permanent in Odoo.
   - `exec` — invoke a method by model and method name, with optional record `ids` and named `params`. For example, `exec("sale.order", "action_confirm", ids=[42])` calls the method on that order. Odoo 20's JSON-2 API accepts named method parameters; supply them in `params` rather than as positional arguments. This tool is available only when `exec` is in the whitelist and may cause arbitrary business side effects.
-  - **Website tools** — `edit_website`, `list_languages`, `add_language`, `remove_language`, `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `edit_header`, `edit_footer`, `edit_mega_menu`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `delete_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, `get_custom_scss`, `set_custom_scss`, and `switch_theme`. Snippet discovery and mutations use the configured RPC account and protected Odoo model APIs.
+  - **Website tools** — `edit_website`, `list_languages`, `add_language`, `remove_language`, `list_snippets`, `list_page_snippets`, `insert_snippet`, `edit_snippet`, `remove_snippet`, `edit_header`, `edit_footer`, `edit_mega_menu`, `list_customize_options`, `apply_customize_options`, `list_menus`, `add_menu`, `remove_menu`, `move_menu`, `edit_menu`, `list_pages`, `create_page`, `edit_page`, `delete_page`, `publish_page`, `unpublish_page`, `optimize_seo`, `list_theme_options`, `set_theme_options`, `get_custom_scss`, `set_custom_scss`, and `switch_theme`. Snippet discovery and mutations run over HTTP/RPC calls only via the configured Odoo session and protected Odoo model APIs (`password` or `session_id` required for live header/footer HTML inspection).
   - Registry methods — one typed tool per whitelisted `model.method` entry, named `odoo_<model>_<method>` with dots replaced by underscores. Their descriptions and input schemas come from the versioned core registry and any additional registry files listed in `registry`.
 
 - **resources/** — read-only record views:
