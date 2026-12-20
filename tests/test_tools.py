@@ -19,6 +19,7 @@ class ToolRegistryTests(unittest.TestCase):
                     "post_message",
                     "schedule_activity",
                     "archive_records",
+                    "activate_language",
                     "search_records",
                     "read_record",
                     "create_record",

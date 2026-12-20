@@ -22,17 +22,20 @@ set_device_visibility = website_api.set_device_visibility
 set_snippet_spacing = website_api.set_snippet_spacing
 
 website_18 = import_module("mcp_odoo.tools.website.18.tools")
+add_language = website_18.add_language
 add_menu = website_18.add_menu
 create_page = website_18.create_page
 delete_page = website_18.delete_page
 edit_page = website_18.edit_page
 edit_website = website_18.edit_website
 insert_snippet = website_18.insert_snippet
+list_languages = website_18.list_languages
 list_page_snippets = website_18.list_page_snippets
 list_pages = website_18.list_pages
 list_snippets = website_18.list_snippets
 optimize_seo = website_18.optimize_seo
 publish_page = website_18.publish_page
+remove_language = website_18.remove_language
 get_custom_scss = website_18.get_custom_scss
 set_theme_options = website_18.set_theme_options
 set_custom_scss = website_18.set_custom_scss
@@ -63,6 +66,9 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             "list_customize_options",
             "apply_customize_options",
             "edit_website",
+            "list_languages",
+            "add_language",
+            "remove_language",
             "list_menus",
             "add_menu",
             "remove_menu",
@@ -191,6 +197,143 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
                 edit_website(website_id=1, logo="file:///tmp/logo.png")
             with self.assertRaisesRegex(ValueError, "name"):
                 edit_website(website_id=1, name="  ")
+
+    def test_edit_website_updates_default_language_when_enabled(self) -> None:
+        fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=[[fr], True]) as raw_call,
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                side_effect=[
+                    {"id": 1, "language_ids": [1, 12]},
+                    {"id": 1, "name": "Example", "domain": "", "default_lang_id": [12, "French / Français"]},
+                ],
+            ),
+        ):
+            result = edit_website(website_id=1, default_language="fr_FR")
+
+        self.assertEqual(result["applied_fields"], ["default_lang_id"])
+        self.assertEqual(result["website"]["default_language"]["code"], "fr_FR")
+        self.assertEqual(
+            raw_call.call_args_list[1].args,
+            ("website", "write", [[1], {"default_lang_id": 12}], {}, None),
+        )
+
+    def test_edit_website_rejects_default_language_not_on_website(self) -> None:
+        fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[fr]),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={"id": 1, "language_ids": [1]},
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "add_language first"):
+                edit_website(website_id=1, default_language="fr_FR")
+
+    def test_list_languages_reports_website_default_and_available_languages(self) -> None:
+        en = {"id": 1, "name": "English (US)", "code": "en_US", "url_code": "en", "active": True}
+        fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={"id": 1, "name": "Site", "language_ids": [1], "default_lang_id": [1, "English (US)"]},
+            ),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[en, fr]),
+        ):
+            result = list_languages(website_id=1)
+
+        self.assertEqual(result["default_language"]["code"], "en_US")
+        self.assertEqual([lang["code"] for lang in result["website_languages"]], ["en_US"])
+        self.assertEqual(
+            [(lang["code"], lang["on_website"], lang["is_default"]) for lang in result["available_languages"]],
+            [("en_US", True, True), ("fr_FR", False, False)],
+        )
+
+    def test_add_language_links_active_language_and_requires_activate_language_first(self) -> None:
+        en = {"id": 1, "name": "English (US)", "code": "en_US", "url_code": "en", "active": True}
+        fr_active = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
+        fr_inactive = {**fr_active, "active": False}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[fr_inactive]),
+        ):
+            with self.assertRaisesRegex(ValueError, "activate_language"):
+                add_language("fr_FR", website_id=1)
+
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._call",
+                side_effect=[[fr_active], True, [en, fr_active]],
+            ) as raw_call,
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                side_effect=[
+                    {"id": 1, "language_ids": [1], "default_lang_id": [1, "English (US)"]},
+                    {"id": 1, "language_ids": [1, 12], "default_lang_id": [1, "English (US)"]},
+                ],
+            ),
+        ):
+            result = add_language("fr_FR", website_id=1)
+
+        self.assertTrue(result["added"])
+        self.assertEqual([lang["code"] for lang in result["languages"]], ["en_US", "fr_FR"])
+        self.assertEqual(
+            raw_call.call_args_list[1].args,
+            ("website", "write", [[1], {"language_ids": [[4, 12, 0]]}], {}, None),
+        )
+
+    def test_remove_language_guards_last_and_default_languages(self) -> None:
+        en = {"id": 1, "name": "English (US)", "code": "en_US", "url_code": "en", "active": True}
+        fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[en]),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={"id": 1, "language_ids": [1], "default_lang_id": [1, "English (US)"]},
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "only remaining language"):
+                remove_language("en_US", website_id=1)
+
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[en]),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={"id": 1, "language_ids": [1, 12], "default_lang_id": [1, "English (US)"]},
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "without providing default_language"):
+                remove_language("en_US", website_id=1)
+
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._call",
+                side_effect=[[en], [fr], True, [fr]],
+            ) as raw_call,
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                side_effect=[
+                    {"id": 1, "language_ids": [1, 12], "default_lang_id": [1, "English (US)"]},
+                    {"id": 1, "language_ids": [12], "default_lang_id": [12, "French / Français"]},
+                ],
+            ),
+        ):
+            result = remove_language("en_US", default_language="fr_FR", website_id=1)
+
+        self.assertEqual(result["removed"]["code"], "en_US")
+        self.assertEqual(result["default_language"]["code"], "fr_FR")
+        self.assertEqual(
+            raw_call.call_args_list[2].args,
+            ("website", "write", [[1], {"language_ids": [[3, 1, 0]], "default_lang_id": 12}], {}, None),
+        )
 
     def test_add_menu_uses_website_menu_save_contract(self) -> None:
         tree = {

@@ -140,6 +140,10 @@ whitelist: []
         config = self.parse({"whitelist": ["archive_records"]})
         self.assertEqual(config.whitelist, frozenset({"archive_records"}))
 
+    def test_activate_language_is_an_optional_whitelistable_tool(self) -> None:
+        config = self.parse({"whitelist": ["activate_language"]})
+        self.assertEqual(config.whitelist, frozenset({"activate_language"}))
+
     def test_core_registry_method_can_be_whitelisted(self) -> None:
         config = self.parse({"whitelist": ["sale.order.action_confirm"]})
         spec = config.method_registry["sale.order.action_confirm"]

@@ -11,6 +11,7 @@ from mcp_odoo.config import ALWAYS_AVAILABLE_TOOLS, ConfigError, parse_config
 from mcp_odoo.odoo_client import OdooClient, OdooError, clear_client_cache
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.server import (
+    activate_language,
     archive_records,
     configure,
     create_record,
@@ -335,6 +336,61 @@ class ServerTests(unittest.TestCase):
         client.return_value.call_public.assert_called_once_with(
             "res.partner", "action_archive", [11, 12], {}
         )
+
+    def test_generic_activate_language_tool_runs_base_language_install_wizard(self) -> None:
+        configure(self.config(["activate_language"]))
+        tool = mcp._tool_manager._tools["activate_language"]
+
+        self.assertIn("languages", tool.parameters["required"])
+        with patch("mcp_odoo.server.OdooClient") as client:
+            client.return_value.call.side_effect = [
+                [{"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": False}],
+                [{"id": 15, "name": "Dutch / Nederlands", "code": "nl_NL", "url_code": "nl", "active": False}],
+                99,
+                [
+                    {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True},
+                    {"id": 15, "name": "Dutch / Nederlands", "code": "nl_NL", "url_code": "nl", "active": True},
+                ],
+            ]
+            client.return_value.call_public.return_value = {"type": "ir.actions.client"}
+            result = activate_language(["fr_FR", 15], overwrite=False, database="staging")
+
+        self.assertEqual(result["wizard_id"], 99)
+        self.assertFalse(result["overwrite"])
+        self.assertEqual(
+            [lang["code"] for lang in result["languages"]],
+            ["fr_FR", "nl_NL"],
+        )
+        self.assertTrue(all(lang["active"] for lang in result["languages"]))
+        calls = client.return_value.call.call_args_list
+        self.assertEqual(
+            calls[0].args,
+            ("res.lang", "search_read", [[("code", "=", "fr_FR")]], {"fields": ["id", "name", "code", "url_code", "active"], "limit": 5, "context": {"active_test": False}}),
+        )
+        self.assertEqual(
+            calls[2].args,
+            ("base.language.install", "create", [[{"lang_ids": [[6, 0, [12, 15]]], "overwrite": False}]], {"context": {"active_test": False}}),
+        )
+        client.return_value.call_public.assert_called_once_with(
+            "base.language.install",
+            "lang_install",
+            [99],
+            {"context": {"active_test": False}},
+            database="staging",
+        )
+
+    def test_generic_activate_language_tool_validates_inputs(self) -> None:
+        configure(self.config(["activate_language"]))
+        with self.assertRaisesRegex(ValueError, "non-empty"):
+            activate_language([])
+        with self.assertRaisesRegex(ValueError, "non-empty"):
+            activate_language(True)
+        with self.assertRaisesRegex(ValueError, "language code, name, or positive integer ID"):
+            activate_language([True])
+        with patch("mcp_odoo.server.OdooClient") as client:
+            client.return_value.call.return_value = []
+            with self.assertRaisesRegex(ValueError, "was not found"):
+                activate_language("xx_XX")
 
     def test_exec_calls_public_method_with_ids_and_named_parameters(self) -> None:
         configure(self.config(["exec"]))

@@ -16,6 +16,7 @@ from .tools.common import (
     Database,
     _messages,
     _readable_fields,
+    activate_language,
     archive_records,
     config_info,
     create_record,

@@ -364,6 +364,115 @@ def archive_records(
     return _call_public(model, "action_archive", ids, {}, database)
 
 
+def _resolve_lang_record(identifier: object, database: str | None) -> dict[str, Any]:
+    """Resolve one res.lang record by ID, code, url_code, or name (including inactive)."""
+    if isinstance(identifier, bool):
+        raise ValueError("language identifier must be a language code, name, or positive integer ID")
+    ctx = {"context": {"active_test": False}}
+    fields = ["id", "name", "code", "url_code", "active"]
+    if isinstance(identifier, int):
+        if identifier < 1:
+            raise ValueError("language ID must be a positive integer")
+        records = _call(
+            "res.lang",
+            "search_read",
+            [[("id", "=", identifier)]],
+            {"fields": fields, "limit": 1, **ctx},
+            database,
+        )
+        if not records:
+            raise ValueError(f"language ID {identifier} was not found in res.lang")
+        return records[0]
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise ValueError("language identifier must be a non-empty string or positive integer ID")
+    needle = identifier.strip()
+    for field, op in (("code", "="), ("url_code", "="), ("name", "=ilike")):
+        records = _call(
+            "res.lang",
+            "search_read",
+            [[(field, op, needle)]],
+            {"fields": fields, "limit": 5, **ctx},
+            database,
+        )
+        if len(records) == 1:
+            return records[0]
+        if len(records) > 1:
+            matches = ", ".join(f"{rec['name']} ({rec['code']})" for rec in records)
+            raise ValueError(f"language {needle!r} matched multiple languages: {matches}")
+    raise ValueError(f"language {needle!r} was not found in res.lang")
+
+
+@tool_name("activate_language")
+@odoo_versions("18.0", "19.0", "20.0")
+def activate_language(
+    languages: Annotated[
+        str | int | list[str | int],
+        Field(
+            description=(
+                "One or more language codes (for example 'fr_FR'), URL codes, names, "
+                "or res.lang IDs to activate and translate."
+            )
+        ),
+    ],
+    overwrite: Annotated[
+        bool,
+        Field(description="Overwrite existing customized translations with official ones."),
+    ] = True,
+    database: Database = None,
+) -> dict[str, Any]:
+    """Activate one or more Odoo languages and load translations via base.language.install."""
+    items = [languages] if isinstance(languages, (str, int)) and not isinstance(languages, bool) else languages
+    if not isinstance(items, list) or not items:
+        raise ValueError("languages must be a non-empty language identifier or list of identifiers")
+
+    resolved_ids: list[int] = []
+    seen: set[int] = set()
+    for item in items:
+        record = _resolve_lang_record(item, database)
+        lang_id = int(record["id"])
+        if lang_id not in seen:
+            seen.add(lang_id)
+            resolved_ids.append(lang_id)
+
+    wizard_id = _call(
+        "base.language.install",
+        "create",
+        [[{"lang_ids": [[6, 0, resolved_ids]], "overwrite": overwrite}]],
+        {"context": {"active_test": False}},
+        database,
+    )
+    _call_public(
+        "base.language.install",
+        "lang_install",
+        [wizard_id],
+        {"context": {"active_test": False}},
+        database,
+    )
+    updated = _call(
+        "res.lang",
+        "read",
+        [resolved_ids],
+        {"fields": ["id", "name", "code", "url_code", "active"], "context": {"active_test": False}},
+        database,
+    )
+    by_id = {int(rec["id"]): rec for rec in (updated or [])}
+    return {
+        "wizard_id": wizard_id,
+        "overwrite": overwrite,
+        "languages": [
+            {
+                "id": int(by_id[lang_id]["id"]),
+                "name": by_id[lang_id]["name"],
+                "code": by_id[lang_id]["code"],
+                "url_code": by_id[lang_id].get("url_code") or "",
+                "active": bool(by_id[lang_id].get("active")),
+            }
+            for lang_id in resolved_ids
+            if lang_id in by_id
+        ],
+    }
+
+
 
 
 COMMON_TOOLS = (
@@ -374,6 +483,7 @@ COMMON_TOOLS = (
     post_message,
     schedule_activity,
     archive_records,
+    activate_language,
     search_records,
     read_record,
     create_record,

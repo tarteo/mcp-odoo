@@ -4,7 +4,7 @@ All website designer operations use protected Odoo model/web APIs. Snippet
 edits call the same ``ir.ui.view.save`` contract as Odoo's website editor.
 """
 
-from . import context, customize, layout, menus, pages, site, snippets, themes
+from . import context, customize, languages, layout, menus, pages, site, snippets, themes
 from .context import _mega_menu_id, _save_page_view
 from .customize import (
     _apply_customize_data,
@@ -12,6 +12,7 @@ from .customize import (
     apply_customize_options,
     list_customize_options,
 )
+from .languages import add_language, list_languages, remove_language
 from .layout import edit_footer, edit_header, edit_mega_menu
 from .menus import add_menu, edit_menu, list_menus, move_menu, remove_menu
 from .pages import (
@@ -45,6 +46,9 @@ WEBSITE_18_TOOLS = (
     list_customize_options,
     apply_customize_options,
     edit_website,
+    list_languages,
+    add_language,
+    remove_language,
     list_menus,
     add_menu,
     remove_menu,
@@ -66,6 +70,7 @@ WEBSITE_18_TOOLS = (
 
 __all__ = [
     "WEBSITE_18_TOOLS",
+    "add_language",
     "add_menu",
     "apply_customize_options",
     "context",
@@ -81,8 +86,10 @@ __all__ = [
     "edit_website",
     "get_custom_scss",
     "insert_snippet",
+    "languages",
     "layout",
     "list_customize_options",
+    "list_languages",
     "list_menus",
     "list_page_snippets",
     "list_pages",
@@ -93,6 +100,7 @@ __all__ = [
     "optimize_seo",
     "pages",
     "publish_page",
+    "remove_language",
     "remove_menu",
     "remove_snippet",
     "set_custom_scss",
