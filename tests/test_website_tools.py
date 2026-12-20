@@ -712,19 +712,43 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
     def test_snippet_spacing_updates_only_requested_edges_with_bounded_pixels(self) -> None:
         snippet = parse_view_arch(
-            '<section class="pt80 pb80" style="color: red" data-snippet="s_image_text">'
-            "<p>Text</p></section>"
+            '<section class="pt80 pt-3 pb80 pb-4" '
+            'style="color: red; padding-top: 99px !important; padding-bottom: 50px" '
+            'data-snippet="s_image_text"><p>Text</p></section>'
         )
 
+        # Updating only top replaces pt* / pt-* and clears padding-top inline style, leaving bottom untouched.
+        result_top = set_snippet_spacing(snippet, {"top": 144})
+        self.assertEqual(result_top, {"top": 144})
+        classes = set(snippet.get("class").split())
+        self.assertIn("pt144", classes)
+        self.assertNotIn("pt80", classes)
+        self.assertNotIn("pt-3", classes)
+        self.assertIn("pb80", classes)
+        self.assertIn("pb-4", classes)
+        self.assertEqual(snippet.get("style"), "color: red; padding-bottom: 50px")
+
+        # Updating both edges replaces both with Odoo pt*/pb* classes (including pt0/pb0) and clears inline padding.
         result = set_snippet_spacing(snippet, {"top": 24, "bottom": 0})
-
         self.assertEqual(result, {"top": 24, "bottom": 0})
-        self.assertEqual(
-            snippet.get("style"),
-            "color: red; padding-top: 24px !important; padding-bottom: 0px !important",
-        )
-        self.assertIn("pt80 pb80", snippet.get("class"))
-        for invalid in ({"left": 20}, {"top": -1}, {"bottom": 257}, {"top": True}):
+        self.assertEqual(snippet.get("style"), "color: red")
+        classes = set(snippet.get("class").split())
+        self.assertIn("pt24", classes)
+        self.assertIn("pb0", classes)
+        self.assertNotIn("pt144", classes)
+        self.assertNotIn("pb80", classes)
+        self.assertNotIn("pb-4", classes)
+
+        # Non-grid values, out-of-range values, bools, and unknown edges are rejected.
+        for invalid in (
+            {},
+            {"left": 24},
+            {"top": -1},
+            {"bottom": 257},
+            {"top": 10},
+            {"bottom": 20},
+            {"top": True},
+        ):
             with self.subTest(invalid=invalid), self.assertRaises(WebsiteApiError):
                 set_snippet_spacing(snippet, invalid)
 

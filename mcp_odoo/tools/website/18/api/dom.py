@@ -41,6 +41,12 @@ _COL_CLASS_RE = re.compile(r"^col(?:-(?:sm|md|lg|xl|xxl))?(?:-\d+)?$")
 _COL_MOBILE_RE = re.compile(r"^col-\d+$")
 _COL_LG_RE = re.compile(r"^col-lg-\d+$")
 _OFFSET_LG_RE = re.compile(r"^offset-lg-\d+$")
+_ALLOWED_SPACING_VALUES: frozenset[int] = frozenset({0, 4, *(i * 8 for i in range(1, 33))})
+_SPACING_EDGE_PREFIXES: dict[str, str] = {"top": "pt", "bottom": "pb"}
+_SPACING_CLASS_PATTERNS: dict[str, re.Pattern[str]] = {
+    "top": re.compile(r"^pt(?:\d+|-[0-5]|-auto)$"),
+    "bottom": re.compile(r"^pb(?:\d+|-[0-5]|-auto)$"),
+}
 _CSS_COLOR_RE = re.compile(
     r"^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([^)]+\)|transparent)$",
     re.IGNORECASE,

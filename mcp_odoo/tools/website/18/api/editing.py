@@ -13,7 +13,10 @@ from mcp_odoo.website_html import _ALLOWED_LINK_CLASSES, _filter_classes, parse_
 
 from .dom import (
     WebsiteApiError,
+    _ALLOWED_SPACING_VALUES,
     _ALL_TEXT_STYLE_CLASSES,
+    _SPACING_CLASS_PATTERNS,
+    _SPACING_EDGE_PREFIXES,
     _TEXT_ALIGN_CLASSES,
     _TEXT_STYLE_CLASSES,
     _apply_background_image,
@@ -77,16 +80,24 @@ def set_device_visibility(element: etree._Element, visibility: str) -> str:
 
 
 def set_snippet_spacing(element: etree._Element, spacing: dict[str, int]) -> dict[str, int]:
-    """Set bounded vertical padding on a selected snippet using semantic edges."""
+    """Set vertical padding on a selected snippet using Odoo's pt*/pb* utility classes."""
     if not spacing:
         raise WebsiteApiError("spacing must not be empty")
-    invalid_edges = set(spacing) - {"top", "bottom"}
+    invalid_edges = set(spacing) - set(_SPACING_EDGE_PREFIXES)
     if invalid_edges:
         raise WebsiteApiError(f"unknown spacing edge(s): {sorted(invalid_edges)}")
     for edge, value in spacing.items():
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 256:
-            raise WebsiteApiError("spacing values must be integer pixels between 0 and 256")
-        _set_style(element, f"padding-{edge}", f"{value}px !important")
+        if isinstance(value, bool) or not isinstance(value, int) or value not in _ALLOWED_SPACING_VALUES:
+            raise WebsiteApiError(
+                "spacing values must be Odoo pt/pb grid integers (0, 4, or multiples of 8 from 8 to 256)"
+            )
+    for edge, value in spacing.items():
+        pattern = _SPACING_CLASS_PATTERNS[edge]
+        prefix = _SPACING_EDGE_PREFIXES[edge]
+        old_classes = [tok for tok in _classes(element) if pattern.match(tok)]
+        _set_classes(element, old_classes, False)
+        _set_style(element, f"padding-{edge}", "")
+        _set_classes(element, [f"{prefix}{value}"], True)
     return dict(spacing)
 
 

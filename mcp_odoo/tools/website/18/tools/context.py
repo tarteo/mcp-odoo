@@ -110,7 +110,12 @@ DeviceVisibilityParam = Annotated[
 ]
 SpacingParam = Annotated[
     dict[Literal["top", "bottom"], int] | None,
-    Field(description="Optional top and/or bottom padding in pixels (0..256) for the target."),
+    Field(
+        description=(
+            "Optional top and/or bottom padding in pixels using Odoo pt*/pb* classes "
+            "(0, 4, or multiples of 8 from 8 to 256) for the target."
+        ),
+    ),
 ]
 TextAlignParam = Annotated[
     dict[str, Literal["left", "center", "right", "justify"]] | None,
