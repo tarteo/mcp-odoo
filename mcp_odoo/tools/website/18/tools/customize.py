@@ -86,6 +86,31 @@ def _split_data_keys(value: Any) -> list[str]:
     return [key.strip() for key in str(value or "").split(",") if key.strip()]
 
 
+def _filter_duplicate_customize_records(
+    records: list[dict[str, Any]],
+    website_id: int,
+) -> list[dict[str, Any]]:
+    """Mirror Odoo's ir.ui.view/ir.asset filter_duplicate() for a target website."""
+    specific_by_key: dict[str, dict[str, Any]] = {}
+    generic_by_key: dict[str, dict[str, Any]] = {}
+    ordered_keys: list[str] = []
+    for item in records:
+        key = str(item.get("key") or "")
+        if not key:
+            continue
+        raw_site = item.get("website_id")
+        rec_website_id = raw_site[0] if isinstance(raw_site, (list, tuple)) and raw_site else raw_site
+        if rec_website_id and rec_website_id != website_id:
+            continue
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+        if rec_website_id == website_id:
+            specific_by_key.setdefault(key, item)
+        else:
+            generic_by_key.setdefault(key, item)
+    return [specific_by_key.get(key) or generic_by_key[key] for key in ordered_keys]
+
+
 def _apply_customize_data(
     is_view_data: bool,
     enable: list[str],
@@ -99,6 +124,7 @@ def _apply_customize_data(
     all_keys = sorted(set(enable) | set(disable))
     if not all_keys:
         return
+    write_ctx = {"website_id": website_id}
     records = context._call(
         model,
         "search_read",
@@ -108,19 +134,31 @@ def _apply_customize_data(
             ("website_id", "=", website_id),
             ("website_id", "=", False),
         ]],
-        {"fields": ["id", "key", "active"], "context": {"active_test": False}},
+        {
+            "fields": ["id", "key", "active", "website_id"],
+            "context": {"active_test": False, "website_id": website_id},
+        },
         database,
     )
-    enable_ids = [int(item["id"]) for item in records if item.get("key") in enable]
-    disable_records = [item for item in records if item.get("key") in disable and item.get("active")]
+    deduped = _filter_duplicate_customize_records(records, website_id)
+    disable_set = set(disable)
+    enable_set = set(enable)
+    disable_records = [item for item in deduped if item.get("key") in disable_set and item.get("active")]
     disable_ids = [int(item["id"]) for item in disable_records]
-    if reset_view_arch and is_view_data:
-        for record_id in disable_ids:
-            context._call_ui_void(model, "reset_arch", [record_id], {"mode": "hard"}, database)
-    if enable_ids:
-        context._call(model, "write", [enable_ids, {"active": True}], {}, database)
+    enable_ids = [int(item["id"]) for item in deduped if item.get("key") in enable_set and not item.get("active")]
     if disable_ids:
-        context._call(model, "write", [disable_ids, {"active": False}], {}, database)
+        if reset_view_arch and is_view_data:
+            for record_id in disable_ids:
+                context._call_ui_void(
+                    model,
+                    "reset_arch",
+                    [record_id],
+                    {"mode": "hard", "context": write_ctx},
+                    database,
+                )
+        context._call(model, "write", [disable_ids, {"active": False}], {"context": write_ctx}, database)
+    if enable_ids:
+        context._call(model, "write", [enable_ids, {"active": True}], {"context": write_ctx}, database)
 
 
 _USER_VALUES_SCSS = "/website/static/src/scss/options/user_values.scss"
@@ -158,16 +196,24 @@ def _resolve_choice_attrs(
     return {**attrs, **choice["attributes"]}
 
 
+def _parse_scss_variable_pairs(raw_pairs: Any, target: dict[tuple[str, str], str]) -> None:
+    for item in str(raw_pairs or "").split(","):
+        key, separator, raw_value = item.partition(":")
+        if separator and key.strip():
+            target[(_USER_VALUES_SCSS, key.strip())] = _scss_literal(raw_value.strip())
+
+
 def _collect_scss_variables(
     selected_attrs: dict[str, Any],
     requested: Any,
     scss_values: dict[tuple[str, str], str],
+    default_scss_values: dict[tuple[str, str], str] | None = None,
 ) -> None:
+    if default_scss_values is not None and "data-default-variables" in selected_attrs:
+        _parse_scss_variable_pairs(selected_attrs["data-default-variables"], default_scss_values)
+
     if "data-customize-website-variables" in selected_attrs:
-        for item in str(selected_attrs["data-customize-website-variables"]).split(","):
-            key, separator, raw_value = item.partition(":")
-            if separator and key.strip():
-                scss_values[(_USER_VALUES_SCSS, key.strip())] = _scss_literal(raw_value.strip())
+        _parse_scss_variable_pairs(selected_attrs["data-customize-website-variables"], scss_values)
 
     variable = selected_attrs.get("data-variable")
     if "data-customize-website-variable" in selected_attrs and variable:
@@ -261,21 +307,23 @@ def _apply_global_customize_options(
 ) -> dict[str, Any]:
     definitions = _global_customize_definitions(catalog)
     applied: dict[str, Any] = {}
+    default_scss_values: dict[tuple[str, str], str] = {}
     scss_values: dict[tuple[str, str], str] = {}
     customize_data: list[tuple[bool, list[str], list[str], bool]] = []
     for option_id, requested in options.items():
         definition = _find_customize_definition(definitions, option_id)
         selected_attrs = _resolve_choice_attrs(definition, option_id, requested)
         if not (requested is False and len(definition["choices"]) == 1):
-            _collect_scss_variables(selected_attrs, requested, scss_values)
+            _collect_scss_variables(selected_attrs, requested, scss_values, default_scss_values)
             _collect_scss_color(selected_attrs, requested, scss_values)
         _collect_customize_data(definition, selected_attrs, requested, customize_data)
         applied[definition["id"]] = requested
 
     for is_view, enable, disable, reset in customize_data:
         _apply_customize_data(is_view, enable, disable, reset, website_id, database)
+    merged_scss_values = {**default_scss_values, **scss_values}
     grouped: dict[str, dict[str, str]] = {}
-    for (url, key), value in scss_values.items():
+    for (url, key), value in merged_scss_values.items():
         grouped.setdefault(url, {})[key] = value
     for url, values in grouped.items():
         context._call_ui_void(

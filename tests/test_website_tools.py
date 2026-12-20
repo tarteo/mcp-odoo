@@ -3,7 +3,7 @@ import inspect
 import unittest
 from importlib import import_module
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from mcp_odoo.config import parse_config
 from mcp_odoo.website_html import serialize_inner_html
@@ -508,7 +508,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
 
     def test_customize_data_uses_void_tolerant_calls_for_view_mutations(self) -> None:
-        records = [{"id": 12, "key": "website.option", "active": True}]
+        records = [{"id": 12, "key": "website.option", "active": True, "website_id": False}]
         with (
             patch("mcp_odoo.tools.website._website_18.context._call", return_value=records) as rpc,
             patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as ui_call,
@@ -521,13 +521,102 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             "ir.ui.view",
             "search_read",
             [[("key", "in", ["website.option"]), "|", ("website_id", "=", 1), ("website_id", "=", False)]],
-            {"fields": ["id", "key", "active"], "context": {"active_test": False}},
+            {"fields": ["id", "key", "active", "website_id"], "context": {"active_test": False, "website_id": 1}},
             "main",
         )
         rpc.assert_any_call(
-            "ir.ui.view", "write", [[12], {"active": False}], {}, "main"
+            "ir.ui.view",
+            "write",
+            [[12], {"active": False}],
+            {"context": {"website_id": 1}},
+            "main",
         )
-        ui_call.assert_called_once_with("ir.ui.view", "reset_arch", [12], {"mode": "hard"}, "main")
+        ui_call.assert_called_once_with(
+            "ir.ui.view",
+            "reset_arch",
+            [12],
+            {"mode": "hard", "context": {"website_id": 1}},
+            "main",
+        )
+
+    def test_customize_data_disables_before_enabling_and_deduplicates_website_views(self) -> None:
+        records = [
+            {"id": 10, "key": "website.template_header_default", "active": False, "website_id": False},
+            {"id": 11, "key": "website.template_header_default", "active": True, "website_id": [1, "Site 1"]},
+            {"id": 20, "key": "website.template_header_sidebar", "active": False, "website_id": False},
+            {"id": 21, "key": "website.no_autohide_menu", "active": True, "website_id": False},
+            {"id": 99, "key": "website.template_header_sidebar", "active": False, "website_id": [2, "Site 2"]},
+        ]
+        with patch("mcp_odoo.tools.website._website_18.context._call") as rpc:
+            rpc.side_effect = [records, True, True]
+            website_18._apply_customize_data(
+                True,
+                ["website.template_header_sidebar", "website.no_autohide_menu"],
+                ["website.template_header_default"],
+                False,
+                1,
+                "main",
+            )
+
+        write_calls = [call for call in rpc.call_args_list if call.args[1] == "write"]
+        self.assertEqual(
+            write_calls,
+            [
+                call(
+                    "ir.ui.view",
+                    "write",
+                    [[11], {"active": False}],
+                    {"context": {"website_id": 1}},
+                    "main",
+                ),
+                call(
+                    "ir.ui.view",
+                    "write",
+                    [[20], {"active": True}],
+                    {"context": {"website_id": 1}},
+                    "main",
+                ),
+            ],
+        )
+
+    def test_global_options_apply_default_variables_unless_overridden(self) -> None:
+        catalog = parse_view_arch(
+            """<root><div id="snippet_options"><div data-js="Header" data-selector="header">
+            <we-select data-name="header-template" data-variable="header-template"
+                       data-default-variables="header-links-style: default" string="Template">
+              <we-button data-customize-website-variable="'default'" data-customize-website-views="website.template_header_default">Default</we-button>
+              <we-button data-customize-website-variable="'boxed'" data-customize-website-views="website.template_header_boxed"
+                         data-customize-website-variables="header-links-style: pills">Boxed</we-button>
+              <we-button data-customize-website-variable="'sidebar'" data-customize-website-views="website.template_header_sidebar, website.no_autohide_menu">Sidebar</we-button>
+            </we-select></div></div></root>"""
+        )
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as scss,
+            patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
+        ):
+            website_18._apply_global_customize_options(
+                MagicMock(), catalog, {"header-template": "'sidebar'"}, 1, "main"
+            )
+
+        scss.assert_called_once_with(
+            "web_editor.assets",
+            "make_scss_customization",
+            None,
+            {
+                "url": "/website/static/src/scss/options/user_values.scss",
+                "values": {"header-links-style": "'default'", "header-template": "'sidebar'"},
+                "context": {"website_id": 1},
+            },
+            "main",
+        )
+        customize.assert_called_once_with(
+            True,
+            ["website.template_header_sidebar", "website.no_autohide_menu"],
+            ["website.template_header_default", "website.template_header_boxed"],
+            False,
+            1,
+            "main",
+        )
 
     def test_mega_menu_region_keys_are_validated(self) -> None:
         self.assertEqual(website_18._mega_menu_id("o_mega_menu_42"), 42)
