@@ -228,6 +228,7 @@ def exec(
     """Call a public Odoo model method with optional record IDs and named parameters."""
     _require_non_empty(model, "model")
     _require_non_empty(method, "method")
+    # Fail fast client-side; Odoo's get_public_method also blocks '_' methods server-side.
     if method.startswith("_"):
         raise ValueError("private Odoo methods cannot be called")
     if ids is not None and (not isinstance(ids, list) or any(not _is_int(i) for i in ids)):

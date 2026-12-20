@@ -196,6 +196,13 @@ class OdooClient:
         kwargs: dict | None = None,
         database: str | None = None,
     ) -> object:
+        """Low-level RPC call forwarding raw positional args and kwargs to odooly.
+
+        Used for standard ORM methods with fixed signatures (search_read, read,
+        create, write, unlink, etc.). Use call_public for arbitrary/registry
+        model methods that need Odoo 18 positional vs. Odoo 19/20 JSON-2 named
+        parameter adaptation.
+        """
         resolved_db = _resolve_database(self.instance, database)
         client = self._get_client(resolved_db)
         return self._execute_with_retry(
@@ -211,6 +218,13 @@ class OdooClient:
         database: str | None = None,
         positional_parameters: tuple[str, ...] = (),
     ) -> object:
+        """Call a public Odoo model method with transport-aware ids and params.
+
+        Adapts record IDs and positional_parameters between Odoo 18 (/web,
+        /jsonrpc) and Odoo 19/20 JSON-2 (all arguments passed by name).
+        """
+        # Odoo's server-side get_public_method already blocks '_' methods and
+        # @api.private; fail fast client-side before opening an RPC round-trip.
         if method.startswith("_"):
             raise OdooError("private Odoo methods cannot be called")
         parameters = dict(params or {})
@@ -237,10 +251,22 @@ class OdooClient:
         website_id: int | None = None,
         database: str | None = None,
     ) -> str:
-        """Fetch rendered website HTML through the authenticated odooly Webclient session."""
+        """Fetch rendered website HTML through the authenticated odooly Webclient session.
+
+        Why this exists: Odoo's ir.ui.view.render_public_asset rejects private
+        views such as website.layout, and header/footer slots are composed
+        dynamically via QWeb <t t-call> and <t t-if> (e.g. is_view_active).
+        Fetching the live page over the /web session lets Odoo evaluate the
+        full layout and emit data-oe-model / data-oe-id / data-oe-xpath editor
+        branding without reimplementing a QWeb evaluator in Python.
+
+        An authenticated /web session (password or session_id) is required
+        because Odoo API keys only authenticate stateless RPC (/jsonrpc or
+        /json/2) and do not issue a /web session_id cookie for frontend GETs.
+        """
         resolved_db = _resolve_database(self.instance, database)
         client = self._get_client(resolved_db)
-        if not getattr(client, "web", None):
+        if not getattr(client, "web", None) or not getattr(client, "_session_uid", None):
             raise OdooError("fetching rendered website HTML requires an odooly Webclient (/web) session")
         normalized = "/" + str(path or "/").lstrip("/")
         if website_id is not None:
