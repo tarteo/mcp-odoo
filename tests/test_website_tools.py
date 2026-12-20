@@ -24,6 +24,7 @@ set_snippet_spacing = website_api.set_snippet_spacing
 website_18 = import_module("mcp_odoo.tools.website.18.tools")
 add_menu = website_18.add_menu
 create_page = website_18.create_page
+delete_page = website_18.delete_page
 edit_page = website_18.edit_page
 edit_website = website_18.edit_website
 insert_snippet = website_18.insert_snippet
@@ -70,6 +71,7 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             "list_pages",
             "create_page",
             "edit_page",
+            "delete_page",
             "publish_page",
             "unpublish_page",
             "optimize_seo",
@@ -340,6 +342,76 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
             list_pages(website_id=1, search="contact")
         domain = raw_call.call_args.args[2][0]
         self.assertNotIn(["|", ("website_id", "=", 1), ("website_id", "=", False)], domain)
+
+    def test_delete_page_uses_unlink_with_website_context(self) -> None:
+        page = {"id": 21, "name": "About", "url": "/about", "website_id": False}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._page_record", return_value=page),
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=2),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={"id": 2, "homepage_url": "/"},
+            ),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=True) as raw_call,
+        ):
+            result = delete_page(page_url="/about", website_id=2)
+
+        raw_call.assert_called_once_with(
+            "website.page",
+            "unlink",
+            [[21]],
+            {"context": {"website_id": 2}},
+            None,
+        )
+        self.assertEqual(
+            result,
+            {
+                "deleted": True,
+                "website_id": 2,
+                "page": {
+                    "id": 21,
+                    "name": "About",
+                    "url": "/about",
+                    "website_id": False,
+                },
+            },
+        )
+
+    def test_delete_page_rejects_mismatched_website_id(self) -> None:
+        page = {"id": 21, "name": "About", "url": "/about", "website_id": [1, "Main"]}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._page_record", return_value=page),
+            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+        ):
+            with self.assertRaisesRegex(ValueError, "different website"):
+                delete_page(page_id=21, website_id=2)
+        self.assertFalse(raw_call.called)
+
+    def test_delete_page_protects_homepage_unless_allowed(self) -> None:
+        page = {"id": 10, "name": "Home", "url": "/home", "website_id": [1, "Main"]}
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._page_record", return_value=page),
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._read_one",
+                return_value={"id": 1, "homepage_url": "/home/"},
+            ),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=True) as raw_call,
+        ):
+            with self.assertRaisesRegex(ValueError, "allow_homepage=True"):
+                delete_page(page_id=10)
+            self.assertFalse(raw_call.called)
+
+            result = delete_page(page_id=10, allow_homepage=True)
+
+        self.assertTrue(result["deleted"])
+        raw_call.assert_called_once_with(
+            "website.page",
+            "unlink",
+            [[10]],
+            {"context": {"website_id": 1}},
+            None,
+        )
 
 
 class WebsiteSnippetAndThemeTests(unittest.TestCase):

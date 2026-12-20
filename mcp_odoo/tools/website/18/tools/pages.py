@@ -117,6 +117,51 @@ def edit_page(
     return {"page": updated}
 
 
+@tool_name("delete_page")
+@odoo_versions("18.0")
+def delete_page(
+    page_id: PageId = None,
+    page_url: PageUrl = None,
+    website_id: WebsiteId = None,
+    allow_homepage: Annotated[
+        bool,
+        Field(description="Allow deleting the website's homepage. Defaults to False."),
+    ] = False,
+    database: Database = None,
+) -> dict:
+    """Delete a website page through website.page.unlink with Copy-On-Unlink website context."""
+    page = context._page_record(page_id, page_url, website_id, database)
+    page_website_id = context._m2o_id(page.get("website_id"))
+    if website_id is not None and page_website_id not in (None, website_id):
+        raise ValueError("the selected page belongs to a different website")
+    resolved_website_id = context._resolve_website_id(page_website_id or website_id, database)
+    website = context._read_one("website", resolved_website_id, ["homepage_url"], database)
+    homepage_url = (website.get("homepage_url") or "/").rstrip("/") or "/"
+    if not allow_homepage and page["url"] == homepage_url:
+        raise ValueError(
+            f"refusing to delete homepage {homepage_url!r}; pass allow_homepage=True to confirm"
+        )
+    deleted_page = {
+        "id": int(page["id"]),
+        "name": page.get("name"),
+        "url": page["url"],
+        "website_id": page.get("website_id"),
+    }
+    with context._editor_lock(resolved_website_id, page["url"], database):
+        context._call(
+            "website.page",
+            "unlink",
+            [[deleted_page["id"]]],
+            {"context": {"website_id": resolved_website_id}},
+            database,
+        )
+    return {
+        "deleted": True,
+        "website_id": resolved_website_id,
+        "page": deleted_page,
+    }
+
+
 def _set_page_published(
     published: bool,
     page_id: int | None,

@@ -16,6 +16,7 @@ from .layout import edit_footer, edit_header, edit_mega_menu
 from .menus import add_menu, edit_menu, list_menus, move_menu, remove_menu
 from .pages import (
     create_page,
+    delete_page,
     edit_page,
     list_pages,
     optimize_seo,
@@ -52,6 +53,7 @@ WEBSITE_18_TOOLS = (
     list_pages,
     create_page,
     edit_page,
+    delete_page,
     publish_page,
     unpublish_page,
     optimize_seo,
@@ -69,6 +71,7 @@ __all__ = [
     "context",
     "create_page",
     "customize",
+    "delete_page",
     "edit_footer",
     "edit_header",
     "edit_mega_menu",
