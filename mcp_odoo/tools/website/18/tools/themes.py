@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Annotated
 
@@ -138,6 +139,54 @@ def set_theme_options(
     return {"website_id": resolved, "applied": applied}
 
 
+_CUSTOM_SCSS_ASSET = "/website/static/src/scss/user_custom_rules.scss"
+_CUSTOM_SCSS_BUNDLE = "web.assets_frontend"
+_CUSTOM_SCSS_ATTACHMENT_URL = f"/_custom/{_CUSTOM_SCSS_BUNDLE}{_CUSTOM_SCSS_ASSET}"
+
+
+@tool_name("get_custom_scss")
+@odoo_versions("18.0")
+def get_custom_scss(
+    website_id: Annotated[
+        int | None,
+        Field(description="Odoo website ID. Defaults to the first website."),
+    ] = None,
+    database: Database = None,
+) -> dict:
+    """Read the Odoo 18 website's customized user_custom_rules.scss source."""
+    resolved = context._resolve_website_id(website_id, database)
+    records = context._call(
+        "ir.attachment",
+        "search_read",
+        [[
+            ("url", "=", _CUSTOM_SCSS_ATTACHMENT_URL),
+            ("website_id", "=", resolved),
+        ]],
+        {"fields": ["id", "datas"], "limit": 1, "order": "id desc"},
+        database,
+    )
+    if not records:
+        return {
+            "website_id": resolved,
+            "asset": _CUSTOM_SCSS_ASSET,
+            "customized": False,
+            "scss": "",
+        }
+    raw_datas = records[0].get("datas")
+    if isinstance(raw_datas, bytes):
+        scss = base64.b64decode(raw_datas).decode("utf-8")
+    elif isinstance(raw_datas, str) and raw_datas:
+        scss = base64.b64decode(raw_datas).decode("utf-8")
+    else:
+        scss = ""
+    return {
+        "website_id": resolved,
+        "asset": _CUSTOM_SCSS_ASSET,
+        "customized": True,
+        "scss": scss,
+    }
+
+
 @tool_name("set_custom_scss")
 @odoo_versions("18.0")
 def set_custom_scss(
@@ -153,14 +202,13 @@ def set_custom_scss(
 ) -> dict:
     """Replace the Odoo 18 website's user_custom_rules.scss through the editor API."""
     resolved = context._resolve_website_id(website_id, database)
-    asset_url = "/website/static/src/scss/user_custom_rules.scss"
     context._call_ui_void(
         "web_editor.assets",
         "save_asset",
         None,
         {
-            "url": asset_url,
-            "bundle": "web.assets_frontend",
+            "url": _CUSTOM_SCSS_ASSET,
+            "bundle": _CUSTOM_SCSS_BUNDLE,
             "content": scss,
             "file_type": "scss",
             "context": {"website_id": resolved},
@@ -170,7 +218,7 @@ def set_custom_scss(
     )
     return {
         "website_id": resolved,
-        "asset": asset_url,
+        "asset": _CUSTOM_SCSS_ASSET,
         "replaced": True,
     }
 

@@ -32,6 +32,7 @@ list_pages = website_18.list_pages
 list_snippets = website_18.list_snippets
 optimize_seo = website_18.optimize_seo
 publish_page = website_18.publish_page
+get_custom_scss = website_18.get_custom_scss
 set_theme_options = website_18.set_theme_options
 set_custom_scss = website_18.set_custom_scss
 switch_theme = website_18.switch_theme
@@ -74,6 +75,7 @@ class WebsiteToolRegistryTests(unittest.TestCase):
             "optimize_seo",
             "list_theme_options",
             "set_theme_options",
+            "get_custom_scss",
             "set_custom_scss",
             "switch_theme",
         }
@@ -769,6 +771,56 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 "/website/static/src/scss/options/user_values.scss",
                 "/website/static/src/scss/options/colors/user_color_palette.scss",
             ],
+        )
+
+    def test_get_custom_scss_returns_decoded_attachment_for_selected_website(self) -> None:
+        scss = "footer { border-top: 1px solid red; }"
+        encoded = base64.b64encode(scss.encode("utf-8")).decode("ascii")
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=7),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._call",
+                return_value=[{"id": 99, "datas": encoded}],
+            ) as call_mock,
+        ):
+            result = get_custom_scss(website_id=7, database="main")
+
+        asset_url = "/website/static/src/scss/user_custom_rules.scss"
+        self.assertEqual(
+            result,
+            {
+                "website_id": 7,
+                "asset": asset_url,
+                "customized": True,
+                "scss": scss,
+            },
+        )
+        call_mock.assert_called_once_with(
+            "ir.attachment",
+            "search_read",
+            [[
+                ("url", "=", f"/_custom/web.assets_frontend{asset_url}"),
+                ("website_id", "=", 7),
+            ]],
+            {"fields": ["id", "datas"], "limit": 1, "order": "id desc"},
+            "main",
+        )
+
+    def test_get_custom_scss_returns_empty_string_when_uncustomized(self) -> None:
+        with (
+            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=3),
+            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[]),
+        ):
+            result = get_custom_scss(database="main")
+
+        self.assertEqual(
+            result,
+            {
+                "website_id": 3,
+                "asset": "/website/static/src/scss/user_custom_rules.scss",
+                "customized": False,
+                "scss": "",
+            },
         )
 
     def test_set_custom_scss_replaces_fixed_asset_for_selected_website(self) -> None:

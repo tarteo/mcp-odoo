@@ -30,7 +30,7 @@ from .snippets import (
     list_snippets,
     remove_snippet,
 )
-from .themes import list_theme_options, set_custom_scss, set_theme_options, switch_theme
+from .themes import get_custom_scss, list_theme_options, set_custom_scss, set_theme_options, switch_theme
 
 WEBSITE_18_TOOLS = (
     list_snippets,
@@ -57,6 +57,7 @@ WEBSITE_18_TOOLS = (
     optimize_seo,
     list_theme_options,
     set_theme_options,
+    get_custom_scss,
     set_custom_scss,
     switch_theme,
 )
@@ -75,6 +76,7 @@ __all__ = [
     "edit_page",
     "edit_snippet",
     "edit_website",
+    "get_custom_scss",
     "insert_snippet",
     "layout",
     "list_customize_options",
