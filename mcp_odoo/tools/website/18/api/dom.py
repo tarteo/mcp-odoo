@@ -13,7 +13,7 @@ from lxml.cssselect import CSSSelector
 from mcp_odoo.website_html import serialize_inner_html
 
 
-class WebsiteApiError(RuntimeError):
+class WebsiteError(RuntimeError):
     """Raised when an Odoo website QWeb/API operation cannot be completed."""
 
 
@@ -122,11 +122,11 @@ _ALL_TEXT_STYLE_CLASSES = [
 
 def parse_view_arch(arch: str) -> etree._Element:
     if not isinstance(arch, str) or not arch.strip():
-        raise WebsiteApiError("the selected website view has no architecture")
+        raise WebsiteError("the selected website view has no architecture")
     try:
         return etree.fromstring(arch.encode("utf-8"), parser=etree.XMLParser(remove_comments=False))
     except etree.XMLSyntaxError as exc:
-        raise WebsiteApiError("the selected website view architecture is not valid XML") from exc
+        raise WebsiteError("the selected website view architecture is not valid XML") from exc
 
 
 def serialize_view(value: etree._Element) -> str:
@@ -138,7 +138,7 @@ def page_wrap(root: etree._Element) -> etree._Element:
     if root.get("id") == "wrap":
         matches.insert(0, root)
     if not matches:
-        raise WebsiteApiError("the selected page has no editable #wrap structure")
+        raise WebsiteError("the selected page has no editable #wrap structure")
     return matches[0]
 
 
@@ -234,16 +234,16 @@ def _background_image_nodes(snippet: etree._Element) -> list[etree._Element]:
 def _validate_bg_image_url(value: Any) -> str:
     url = str(value).strip()
     if not url or re.search(r"[\x00-\x1f\x7f]", url):
-        raise WebsiteApiError("background image URLs must be non-empty HTTP(S) or relative URLs")
+        raise WebsiteError("background image URLs must be non-empty HTTP(S) or relative URLs")
     try:
         parsed = urlsplit(url)
     except ValueError as exc:
-        raise WebsiteApiError("background image URL is malformed") from exc
+        raise WebsiteError("background image URL is malformed") from exc
     if parsed.scheme.casefold() in {"http", "https"}:
         if not parsed.netloc or parsed.username or parsed.password:
-            raise WebsiteApiError("background image URL must be a valid HTTP(S) URL")
+            raise WebsiteError("background image URL must be a valid HTTP(S) URL")
     elif parsed.scheme or url.startswith("//"):
-        raise WebsiteApiError("background image URLs must use HTTP(S) or a relative URL")
+        raise WebsiteError("background image URLs must use HTTP(S) or a relative URL")
     return url
 
 
@@ -364,7 +364,7 @@ def find_repeatable_item(snippet: etree._Element, item_id: str) -> etree._Elemen
         col_map = {f"col_{idx}": el for idx, el in enumerate(_column_elements(snippet))}
         if item_id in col_map:
             return col_map[item_id]
-        raise WebsiteApiError(f"unknown column item {item_id!r}")
+        raise WebsiteError(f"unknown column item {item_id!r}")
     for prefix, label, resolver in (
         ("image_", "image", _image_element_map),
         ("link_", "link", _link_element_map),
@@ -374,10 +374,10 @@ def find_repeatable_item(snippet: etree._Element, item_id: str) -> etree._Elemen
             mapping = resolver(snippet)
             if item_id in mapping:
                 return mapping[item_id]
-            raise WebsiteApiError(f"unknown {label} item {item_id!r}")
+            raise WebsiteError(f"unknown {label} item {item_id!r}")
     mapping = _repeatable_item_map(snippet)
     if item_id not in mapping:
-        raise WebsiteApiError(f"unknown repeatable item {item_id!r}")
+        raise WebsiteError(f"unknown repeatable item {item_id!r}")
     return mapping[item_id]
 
 
@@ -601,17 +601,17 @@ def snippet_descriptions_from_element(snippet: etree._Element) -> dict[str, Any]
     wrap.append(copy_snippet)
     descriptions = snippet_descriptions(wrapper)
     if not descriptions:
-        raise WebsiteApiError("the selected snippet could not be inspected")
+        raise WebsiteError("the selected snippet could not be inspected")
     return descriptions[0]
 
 
 def find_snippet(root: etree._Element, snippet: str, occurrence: int) -> etree._Element:
     if occurrence < 0:
-        raise WebsiteApiError("snippet occurrence must not be negative")
+        raise WebsiteError("snippet occurrence must not be negative")
     wrap = page_wrap(root)
     matches = wrap.xpath('.//*[@data-snippet=$snippet]', snippet=snippet)
     if occurrence >= len(matches):
-        raise WebsiteApiError(
+        raise WebsiteError(
             f"snippet {snippet!r} occurrence {occurrence} was not found on the page"
         )
     return matches[occurrence]

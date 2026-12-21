@@ -1,15 +1,23 @@
-"""RPC and DOM helpers for Odoo 18 website editing from combined QWeb views.
+"""DOM, QWeb catalog, and editing helpers for Odoo 18 website editing.
 
-Snippet catalogues and options come from public ``ir.ui.view.get_combined_arch``
-calls. Persistence still goes through Odoo's public ``ir.ui.view.save`` editor
+Snippet catalogues and options come from public ``ir.ui.view.render_public_asset``
+calls. Persistence goes through Odoo's public ``ir.ui.view.save`` editor
 contract rather than a raw ``arch_db`` write.
 """
 
-from . import customize, dom, editing, website_api
-from .website_api import WebsiteApi, clear_catalog_cache
+from . import catalog, customize, dom, editing
+from .catalog import (
+    clear_catalog_cache,
+    list_snippets,
+    list_snippets_from_catalog,
+    render_snippet_catalog,
+    render_template,
+    snippet_source,
+    snippet_source_from_catalog,
+)
 from .customize import apply_local_customize_options, customize_option_definitions
 from .dom import (
-    WebsiteApiError,
+    WebsiteError,
     find_repeatable_item,
     find_snippet,
     page_wrap,
@@ -34,9 +42,9 @@ from .editing import (
 )
 
 __all__ = [
-    "WebsiteApi",
-    "WebsiteApiError",
+    "WebsiteError",
     "apply_local_customize_options",
+    "catalog",
     "clear_catalog_cache",
     "customize",
     "customize_option_definitions",
@@ -46,8 +54,12 @@ __all__ = [
     "find_repeatable_item",
     "find_snippet",
     "insert_snippet_element",
+    "list_snippets",
+    "list_snippets_from_catalog",
     "page_wrap",
     "parse_view_arch",
+    "render_snippet_catalog",
+    "render_template",
     "serialize_view",
     "set_device_visibility",
     "set_link_classes",
@@ -57,5 +69,6 @@ __all__ = [
     "set_text_tags",
     "snippet_descriptions",
     "snippet_descriptions_from_element",
-    "website_api",
+    "snippet_source",
+    "snippet_source_from_catalog",
 ]

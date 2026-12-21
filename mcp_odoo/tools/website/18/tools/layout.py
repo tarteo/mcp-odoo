@@ -106,10 +106,18 @@ def edit_header(
         raise ValueError("provide options, texts, links, link_classes, duplicate_items, and/or remove_items")
     website, url, _ = context._editor_target(None, None, website_id, database)
     with context._editor_lock(website, url, database):
-        api = context._website_api(database)
-        catalog = api.render_snippet_catalog(website)
+        catalog = context._render_snippet_catalog(website, database)
+        render_fn = context._template_renderer(website, database)
         applied_opts = (
-            customize._apply_region_customize_options("header", api, catalog, options, website, database, page_url=url)
+            customize._apply_region_customize_options(
+                "header",
+                catalog,
+                options,
+                website,
+                database,
+                page_url=url,
+                render_template_fn=render_fn,
+            )
             if options
             else {}
         )
@@ -195,15 +203,23 @@ def edit_footer(
         raise ValueError("provide options, slot, or block edits with occurrence")
     website, url, _ = context._editor_target(None, None, website_id, database)
     with context._editor_lock(website, url, database):
-        api = context._website_api(database)
-        catalog = api.render_snippet_catalog(website)
+        catalog = context._render_snippet_catalog(website, database)
+        render_fn = context._template_renderer(website, database)
         if slot is not None:
             if any((item, images, background_images, device_visibility, spacing, text_align, text_styles, text_tags)):
                 raise ValueError(
                     "footer slot editing supports options, texts, links, link_classes, duplicate_items, and remove_items only"
                 )
             applied_opts = (
-                customize._apply_region_customize_options("footer", api, catalog, options, website, database, page_url=url)
+                customize._apply_region_customize_options(
+                    "footer",
+                    catalog,
+                    options,
+                    website,
+                    database,
+                    page_url=url,
+                    render_template_fn=render_fn,
+                )
                 if options
                 else {}
             )
@@ -235,7 +251,13 @@ def edit_footer(
                     "occurrence is required to edit footer block content; pass slot from list_page_snippets(region='footer') for structural slots"
                 )
             applied_opts = customize._apply_region_customize_options(
-                "footer", api, catalog, options or {}, website, database, page_url=url
+                "footer",
+                catalog,
+                options or {},
+                website,
+                database,
+                page_url=url,
+                render_template_fn=render_fn,
             )
             return {"website_id": website, "page_url": url, "options": applied_opts, "saved": True}
 
@@ -243,7 +265,7 @@ def edit_footer(
         result = snippets._apply_element_mutations(
             catalog,
             target_el,
-            api=api,
+            render_template_fn=render_fn,
             options=options,
             texts=texts,
             links=links,
@@ -289,15 +311,14 @@ def edit_mega_menu(
         raise ValueError("menu_id must be a positive integer")
     website, url, _ = context._editor_target(None, None, website_id, database)
     with context._editor_lock(website, url, database):
-        api = context._website_api(database)
-        catalog = api.render_snippet_catalog(website)
+        catalog = context._render_snippet_catalog(website, database)
         target_el, save_mega_menu = context._open_editable_target(
             f"o_mega_menu_{menu_id}", 0, item, None, website, database
         )
         result = snippets._apply_element_mutations(
             catalog,
             target_el,
-            api=api,
+            render_template_fn=context._template_renderer(website, database),
             options=options,
             texts=texts,
             links=links,

@@ -42,7 +42,7 @@ def list_theme_options(
 ) -> dict:
     """List protected Odoo theme controls and available themes for switch_theme."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    catalog = context._website_api(database).render_snippet_catalog(website)
+    catalog = context._render_snippet_catalog(website, database)
     options = customize._global_customize_definitions(catalog)
     if search:
         needle = search.casefold()

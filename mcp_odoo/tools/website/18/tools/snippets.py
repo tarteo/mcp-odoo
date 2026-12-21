@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -63,7 +64,7 @@ def list_snippets(
     if limit < 1 or limit > 1000:
         raise ValueError("limit must be between 1 and 1000")
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    snippets = context._website_api(database).list_snippets(website, search=search, limit=limit)
+    snippets = context._list_snippets(website, database, search=search, limit=limit)
     return {
         "website_id": website,
         "page_url": url,
@@ -176,7 +177,7 @@ def _apply_element_mutations(
     catalog: Any,
     target_el: Any,
     *,
-    api: Any,
+    render_template_fn: Callable[[str], Any] | None = None,
     options: dict[str, Any] | None = None,
     texts: dict[str, str] | None = None,
     links: dict[str, str] | None = None,
@@ -191,7 +192,13 @@ def _apply_element_mutations(
     text_styles: dict[str, str] | None = None,
     text_tags: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    applied_opts = apply_local_customize_options(catalog, target_el, options, api=api) if options else {}
+    applied_opts = (
+        apply_local_customize_options(
+            catalog, target_el, options, render_template_fn=render_template_fn
+        )
+        if options
+        else {}
+    )
     applied_tags = set_text_tags(target_el, text_tags) if text_tags is not None else None
     applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
     applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
@@ -291,9 +298,8 @@ def insert_snippet(
     if page is None and not is_footer_insert:
         raise ValueError("page_id or page_url is required")
     with context._editor_lock(website, url, database):
-        api = context._website_api(database)
-        catalog = api.render_snippet_catalog(website)
-        source = api.snippet_source_from_catalog(catalog, snippet)
+        catalog = context._render_snippet_catalog(website, database)
+        source = context._snippet_source_from_catalog(catalog, snippet, website, database)
         if is_footer_insert:
             footer_view_id, _, footer_el = context._active_footer_view(website, database)
             container = footer_el
@@ -324,7 +330,7 @@ def insert_snippet(
         result = _apply_element_mutations(
             catalog,
             inserted,
-            api=api,
+            render_template_fn=context._template_renderer(website, database),
             options=options,
             texts=texts,
             links=links,
@@ -388,15 +394,14 @@ def edit_snippet(
     if page is None:
         raise ValueError("page_id or page_url is required")
     with context._editor_lock(website, url, database):
-        api = context._website_api(database)
-        catalog = api.render_snippet_catalog(website)
+        catalog = context._render_snippet_catalog(website, database)
         target_el, save_page = context._open_editable_target(
             snippet, occurrence, item, page, website, database
         )
         result = _apply_element_mutations(
             catalog,
             target_el,
-            api=api,
+            render_template_fn=context._template_renderer(website, database),
             options=options,
             texts=texts,
             links=links,

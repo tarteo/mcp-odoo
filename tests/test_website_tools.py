@@ -12,7 +12,7 @@ from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
 
 website_api = import_module("mcp_odoo.tools.website.18.api")
-WebsiteApiError = website_api.WebsiteApiError
+WebsiteError = website_api.WebsiteError
 apply_local_customize_options = website_api.apply_local_customize_options
 customize_option_definitions = website_api.customize_option_definitions
 edit_snippet_elements = website_api.edit_snippet_elements
@@ -653,7 +653,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Replace me</p></section>'
         )
-        with self.assertRaises(WebsiteApiError):
+        with self.assertRaises(WebsiteError):
             edit_snippet_elements(
                 snippet,
                 {"text_0": '<a href="javascript:alert(1)">unsafe</a>'},
@@ -708,13 +708,12 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
               <we-button data-customize-website-variable="'boxed'" data-customize-website-views="website.template_header_boxed">Boxed</we-button>
             </we-select></div></div></root>"""
         )
-        api = MagicMock()
         with (
             patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as scss,
             patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
         ):
             applied = website_18._apply_global_customize_options(
-                api, catalog, {"header-template": "Boxed"}, 1, "main"
+                catalog, {"header-template": "Boxed"}, 1, "main"
             )
 
         scss.assert_called_once_with(
@@ -747,7 +746,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
         with patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize:
             applied = website_18._apply_global_customize_options(
-                MagicMock(), catalog, {"show-hide-text-element": False}, 1, "main"
+                catalog, {"show-hide-text-element": False}, 1, "main"
             )
 
         self.assertEqual(applied, {"show-hide-text-element": False})
@@ -848,7 +847,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
         ):
             website_18._apply_global_customize_options(
-                MagicMock(), catalog, {"header-template": "'sidebar'"}, 1, "main"
+                catalog, {"header-template": "'sidebar'"}, 1, "main"
             )
 
         scss.assert_called_once_with(
@@ -896,20 +895,20 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
 
     def test_list_snippets_uses_odoo_web_api_without_a_browser(self) -> None:
-        api = MagicMock()
-        api.list_snippets.return_value = [
-            {"name": "Team", "key": "s_company_team_detail", "kind": "snippet"}
-        ]
+        listed = [{"name": "Team", "key": "s_company_team_detail", "kind": "snippet"}]
         with (
             patch(
                 "mcp_odoo.tools.website._website_18.context._editor_target",
                 return_value=(1, "/", None),
             ),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._list_snippets",
+                return_value=listed,
+            ) as mock_list,
         ):
             result = list_snippets(search="team", limit=25)
 
-        api.list_snippets.assert_called_once_with(1, search="team", limit=25)
+        mock_list.assert_called_once_with(1, None, search="team", limit=25)
         self.assertEqual(result["snippets"][0]["key"], "s_company_team_detail")
 
     def test_insert_snippet_uses_ir_ui_view_save_without_a_browser(self) -> None:
@@ -920,16 +919,21 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         source = parse_view_arch(
             '<section class="s_text_block" data-snippet="s_text_block"><p>Default</p><p>Second</p></section>'
         )
-        api = MagicMock()
         catalog = MagicMock()
-        api.render_snippet_catalog.return_value = catalog
-        api.snippet_source_from_catalog.return_value = source
         with (
             patch(
                 "mcp_odoo.tools.website._website_18.context._editor_target",
                 return_value=(1, "/about", page),
             ),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch(
+                "mcp_odoo.tools.website._website_18.context._render_snippet_catalog",
+                return_value=catalog,
+            ) as mock_render_catalog,
+            patch(
+                "mcp_odoo.tools.website._website_18.context._snippet_source_from_catalog",
+                return_value=source,
+            ) as mock_source,
+            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
             patch("mcp_odoo.tools.website._website_18.context._page_view_arch", return_value=(50, root)),
             patch("mcp_odoo.tools.website._website_18.context._save_page_view") as save_view,
         ):
@@ -939,8 +943,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 texts={"text_0": "Welcome", "text_1": "Read <strong>more</strong>"},
             )
 
-        api.render_snippet_catalog.assert_called_once_with(1)
-        api.snippet_source_from_catalog.assert_called_once_with(catalog, "s_text_block")
+        mock_render_catalog.assert_called_once_with(1, None)
+        mock_source.assert_called_once_with(catalog, "s_text_block", 1, None)
         save_view.assert_called_once_with(50, root, 1, None)
         self.assertTrue(result["saved"])
         rendered = snippet_descriptions(root)[0]
@@ -1131,11 +1135,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             "//cdn.example.com/image.jpg",
         )
         for value in unsafe_values:
-            with self.subTest(value=value), self.assertRaises(WebsiteApiError):
+            with self.subTest(value=value), self.assertRaises(WebsiteError):
                 edit_snippet_elements(
                     snippet, None, None, None, None, None, {"background_image_0": value}
                 )
-        with self.assertRaisesRegex(WebsiteApiError, "unknown background image"):
+        with self.assertRaisesRegex(WebsiteError, "unknown background image"):
             edit_snippet_elements(
                 snippet,
                 None,
@@ -1164,7 +1168,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertNotIn("d-none", snippet.get("class").split())
         set_device_visibility(snippet, "all")
         self.assertEqual(snippet.get("class"), "s_text_block")
-        with self.assertRaisesRegex(WebsiteApiError, "device_visibility"):
+        with self.assertRaisesRegex(WebsiteError, "device_visibility"):
             set_device_visibility(snippet, "tablet")
 
     def test_snippet_spacing_updates_only_requested_edges_with_bounded_pixels(self) -> None:
@@ -1206,7 +1210,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             {"bottom": 20},
             {"top": True},
         ):
-            with self.subTest(invalid=invalid), self.assertRaises(WebsiteApiError):
+            with self.subTest(invalid=invalid), self.assertRaises(WebsiteError):
                 set_snippet_spacing(snippet, invalid)
 
     def test_switch_theme_uses_the_odoo_choose_theme_action(self) -> None:
@@ -1517,7 +1521,6 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
         ):
             website_18._apply_global_customize_options(
-                MagicMock(),
                 catalog,
                 {
                     "footer": "rgba(0, 0, 0, 0.5)",
@@ -1586,11 +1589,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 "arch": '<data><xpath expr="//span" position="replace"><span class="o_footer_copyright_name me-2">Copyright © Company name</span></xpath></data>',
             },
         }
-        api = MagicMock()
-        api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
+        catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
             patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
             patch(
                 "mcp_odoo.tools.website._website_18.context._call",
@@ -1643,15 +1646,15 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '<div class="row"><div class="col-lg-4"><h5>Links</h5><p>Hello</p></div></div>'
             '</div></section></div></t>'
         )
-        api = MagicMock()
-        api.render_snippet_catalog.return_value = parse_view_arch(
+        catalog = parse_view_arch(
             '<root><div id="snippet_options">'
             '<div data-js="sizing_x" data-selector="section .row > div"/>'
             '</div></root>'
         )
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
             patch(
                 "mcp_odoo.tools.website._website_18.context._active_footer_view",
                 return_value=(91, footer_root, footer_root.xpath(".//div[@id='footer']")[0]),
@@ -1671,7 +1674,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
             patch(
                 "mcp_odoo.tools.website._website_18.context._read_one",
                 return_value={
@@ -1793,11 +1797,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 "arch": '<data><xpath expr="//div[@id=\'footer\']" position="after"><div id="o_footer_scrolltop_wrapper"><a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a></div></xpath></data>',
             },
         }
-        api = MagicMock()
-        api.render_snippet_catalog.return_value = parse_view_arch('<root><div id="snippet_options"/></root>')
+        catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
             patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
             patch(
                 "mcp_odoo.tools.website._website_18.context._call",
@@ -1825,30 +1829,17 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertIn("btn-secondary", save_section.call_args_list[2].args[1].xpath(".//a")[0].get("class"))
 
     def test_image_snippet_on_built_metadata_replaces_placeholder_with_img(self) -> None:
-        config = parse_config(
-            {
-                "url": "https://odoo.example.com",
-                "database": "main",
-                "username": "editor",
-                "api_key": "secret",
-                "version": "18.0",
-                "whitelist": [],
-            },
-            Path("/tmp/config.yaml"),
-        )
         catalog = parse_view_arch(
             """<root>
             <div data-oe-type="snippet" data-template-key="website.s_image"><section data-snippet="s_image"/></div>
             <div id="snippet_options"><div data-js="ImageSnippet" data-selector=".s_image"/></div>
             </root>"""
         )
-        api = website_api.WebsiteApi(config.instance, "main", MagicMock())
-        with patch.object(
-            api,
-            "render_template",
-            return_value=parse_view_arch('<div class="s_image"><svg/></div>'),
-        ):
-            source = api.snippet_source_from_catalog(catalog, "s_image")
+        source = website_api.snippet_source_from_catalog(
+            catalog,
+            "s_image",
+            render_template_fn=lambda _key: parse_view_arch('<div class="s_image"><svg/></div>'),
+        )
         self.assertEqual(source.tag, "img")
         self.assertIn("img-fluid", source.get("class"))
         desc = website_api.snippet_descriptions_from_element(source)
@@ -1877,8 +1868,6 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '</div>'
             '</div></root>'
         )
-        api = MagicMock()
-        api.render_snippet_catalog.return_value = catalog
         view_arch = (
             '<data><xpath expr="//div[@id=\'footer\']" position="after">'
             '<div id="custom_widget_wrap" class="d-flex justify-content-center"><a href="#top">Top</a></div>'
@@ -1886,7 +1875,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._website_api", return_value=api),
+            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
             patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
             patch("mcp_odoo.tools.website._website_18.context._read_one", return_value={"id": 305, "arch": view_arch}),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
@@ -1948,13 +1938,12 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '</div>'
         )
         rpc = MagicMock(return_value=rendered_catalog)
-        api = website_api.WebsiteApi(config.instance, "main", rpc)
-        items = api.list_snippets(1)
+        items = website_api.list_snippets(rpc, config.instance.url, "main", 1)
         self.assertEqual([i["kind"] for i in items], ["group", "snippet", "module"])
         self.assertEqual(items[1]["key"], "s_cover")
         self.assertEqual(items[2]["module"], "website_mass_mailing")
 
-        source = api.snippet_source(1, "s_cover")
+        source = website_api.snippet_source(rpc, config.instance.url, "main", 1, "s_cover")
         self.assertEqual(source.get("data-snippet"), "s_cover")
         self.assertNotIn("oe_snippet_body", source.get("class") or "")
         self.assertEqual(source.xpath(".//h1")[0].text, "Hello")

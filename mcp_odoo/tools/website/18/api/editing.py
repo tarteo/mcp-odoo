@@ -12,7 +12,7 @@ from lxml import etree
 from mcp_odoo.website_html import _ALLOWED_LINK_CLASSES, _filter_classes, parse_inline_html
 
 from .dom import (
-    WebsiteApiError,
+    WebsiteError,
     _ALLOWED_SPACING_VALUES,
     _ALL_TEXT_STYLE_CLASSES,
     _SPACING_CLASS_PATTERNS,
@@ -43,7 +43,7 @@ def _insert_child_at(container: etree._Element, source: etree._Element, position
         return
     el_children = [c for c in container if isinstance(c.tag, str)]
     if position < 0 or position > len(el_children):
-        raise WebsiteApiError(f"position must be between 0 and {len(el_children)}")
+        raise WebsiteError(f"position must be between 0 and {len(el_children)}")
     if position == len(el_children):
         container.append(source)
     else:
@@ -53,7 +53,7 @@ def _insert_child_at(container: etree._Element, source: etree._Element, position
 def set_device_visibility(element: etree._Element, visibility: str) -> str:
     """Set Odoo's editor device visibility classes on a snippet or region."""
     if visibility not in {"all", "desktop", "mobile"}:
-        raise WebsiteApiError("device_visibility must be 'all', 'desktop', or 'mobile'")
+        raise WebsiteError("device_visibility must be 'all', 'desktop', or 'mobile'")
     classes = _classes(element)
     mobile_marker = "o_snippet_mobile_invisible" in classes
     desktop_marker = "o_snippet_desktop_invisible" in classes
@@ -82,13 +82,13 @@ def set_device_visibility(element: etree._Element, visibility: str) -> str:
 def set_snippet_spacing(element: etree._Element, spacing: dict[str, int]) -> dict[str, int]:
     """Set vertical padding on a selected snippet using Odoo's pt*/pb* utility classes."""
     if not spacing:
-        raise WebsiteApiError("spacing must not be empty")
+        raise WebsiteError("spacing must not be empty")
     invalid_edges = set(spacing) - set(_SPACING_EDGE_PREFIXES)
     if invalid_edges:
-        raise WebsiteApiError(f"unknown spacing edge(s): {sorted(invalid_edges)}")
+        raise WebsiteError(f"unknown spacing edge(s): {sorted(invalid_edges)}")
     for edge, value in spacing.items():
         if isinstance(value, bool) or not isinstance(value, int) or value not in _ALLOWED_SPACING_VALUES:
-            raise WebsiteApiError(
+            raise WebsiteError(
                 "spacing values must be Odoo pt/pb grid integers (0, 4, or multiples of 8 from 8 to 256)"
             )
     for edge, value in spacing.items():
@@ -144,29 +144,29 @@ def insert_snippet_element(
         children = [child for child in wrap if isinstance(child.tag, str)]
         index = len(children) if position is None else position
         if position is not None and (position < 0 or position > len(children)):
-            raise WebsiteApiError(f"position must be between 0 and {len(children)}")
+            raise WebsiteError(f"position must be between 0 and {len(children)}")
         wrap.insert(index, source)
     else:
         if not target_snippet:
-            raise WebsiteApiError("target_snippet is required for this placement")
+            raise WebsiteError("target_snippet is required for this placement")
         target = find_snippet(root, target_snippet, target_occurrence)
         if target_item:
             target = find_repeatable_item(target, target_item)
         parent = target.getparent()
         if parent is None:
-            raise WebsiteApiError("the selected target snippet has no parent")
+            raise WebsiteError("the selected target snippet has no parent")
         if placement == "before":
             parent.insert(parent.index(target), source)
         elif placement == "after":
             parent.insert(parent.index(target) + 1, source)
         elif placement == "inside":
             if not _is_legal_inside_target(source, target, catalog):
-                raise WebsiteApiError(
+                raise WebsiteError(
                     f"Odoo does not expose a legal inside insertion zone for {target_snippet!r}"
                 )
             _insert_child_at(target, source, position)
         else:
-            raise WebsiteApiError(f"unknown placement {placement!r}")
+            raise WebsiteError(f"unknown placement {placement!r}")
     matches = wrap.xpath('.//*[@data-snippet=$snippet]', snippet=snippet)
     return source, matches.index(source)
 
@@ -183,13 +183,13 @@ def _replace_contents(element: etree._Element, fragment: etree._Element) -> None
 def _safe_web_url(value: Any) -> str:
     url = str(value).strip()
     if not url or re.search(r"[\x00-\x1f\x7f]", url):
-        raise WebsiteApiError("URLs must be non-empty and must not contain control characters")
+        raise WebsiteError("URLs must be non-empty and must not contain control characters")
     try:
         scheme = urlsplit(url).scheme.casefold()
     except ValueError as exc:
-        raise WebsiteApiError("URL is malformed") from exc
+        raise WebsiteError("URL is malformed") from exc
     if scheme in {"javascript", "data", "file", "vbscript"}:
-        raise WebsiteApiError("URLs must not use executable or local-resource schemes")
+        raise WebsiteError("URLs must not use executable or local-resource schemes")
     return url
 
 
@@ -197,7 +197,7 @@ def _safe_inline_html_url(value: str) -> str:
     url = _safe_web_url(value)
     scheme = urlsplit(url).scheme.casefold()
     if scheme and scheme not in {"http", "https", "mailto", "tel"}:
-        raise WebsiteApiError("Inline HTML links must use HTTP(S), mailto, tel, or a relative URL")
+        raise WebsiteError("Inline HTML links must use HTTP(S), mailto, tel, or a relative URL")
     return url
 
 
@@ -218,13 +218,13 @@ def edit_snippet_elements(
 
     unknown_text = set(texts or {}) - set(text_elements)
     if unknown_text:
-        raise WebsiteApiError(f"unknown text field(s): {sorted(unknown_text)}")
+        raise WebsiteError(f"unknown text field(s): {sorted(unknown_text)}")
     unknown_links = set(links or {}) - set(current_links)
     if unknown_links:
-        raise WebsiteApiError(f"unknown link field(s): {sorted(unknown_links)}")
+        raise WebsiteError(f"unknown link field(s): {sorted(unknown_links)}")
     unknown_images = set(images or {}) - set(current_images)
     if unknown_images:
-        raise WebsiteApiError(f"unknown image field(s): {sorted(unknown_images)}")
+        raise WebsiteError(f"unknown image field(s): {sorted(unknown_images)}")
     if (
         background_images
         and not current_background_images
@@ -234,7 +234,7 @@ def edit_snippet_elements(
         current_background_images["background_image_0"] = snippet
     unknown_backgrounds = set(background_images or {}) - set(current_background_images)
     if unknown_backgrounds:
-        raise WebsiteApiError(
+        raise WebsiteError(
             f"unknown background image field(s): {sorted(unknown_backgrounds)}"
         )
     removable_map: dict[str, etree._Element] = {
@@ -245,10 +245,10 @@ def edit_snippet_elements(
     }
     unknown_dup = set(duplicate_items or []) - set(item_map)
     if unknown_dup:
-        raise WebsiteApiError(f"unknown repeatable item(s): {sorted(unknown_dup)}")
+        raise WebsiteError(f"unknown repeatable item(s): {sorted(unknown_dup)}")
     unknown_rem = set(remove_items or []) - set(removable_map)
     if unknown_rem:
-        raise WebsiteApiError(f"unknown repeatable item(s): {sorted(unknown_rem)}")
+        raise WebsiteError(f"unknown repeatable item(s): {sorted(unknown_rem)}")
 
     for field_id, value in (texts or {}).items():
         fragment = parse_inline_html(value, _safe_inline_html_url)
@@ -260,7 +260,7 @@ def edit_snippet_elements(
     for field_id, value in (images or {}).items():
         url = str(value).strip()
         if not url or re.match(r"(?i)^(javascript|data|file):", url):
-            raise WebsiteApiError("image URLs must be non-empty HTTP(S) or relative Odoo URLs")
+            raise WebsiteError("image URLs must be non-empty HTTP(S) or relative Odoo URLs")
         current_images[field_id].set("src", url)
 
     for field_id, value in (background_images or {}).items():
@@ -304,16 +304,16 @@ def set_text_alignment(
 ) -> dict[str, str]:
     """Set Bootstrap text alignment classes on semantic text fields of a snippet."""
     if not text_align:
-        raise WebsiteApiError("text_align must not be empty")
+        raise WebsiteError("text_align must not be empty")
     text_elements = _text_element_map(snippet)
     unknown = set(text_align) - set(text_elements)
     if unknown:
-        raise WebsiteApiError(f"unknown text field(s) for text_align: {sorted(unknown)}")
+        raise WebsiteError(f"unknown text field(s) for text_align: {sorted(unknown)}")
     all_align = list(_TEXT_ALIGN_CLASSES.values()) + ["text-left", "text-right"]
     applied: dict[str, str] = {}
     for field_id, align in text_align.items():
         if align not in _TEXT_ALIGN_CLASSES:
-            raise WebsiteApiError(
+            raise WebsiteError(
                 f"invalid alignment {align!r}; choose one of {sorted(_TEXT_ALIGN_CLASSES)}"
             )
         el = text_elements[field_id]
@@ -330,15 +330,15 @@ def set_text_styles(
 ) -> dict[str, str]:
     """Set Odoo/Bootstrap typography utility classes on semantic text fields."""
     if not text_styles:
-        raise WebsiteApiError("text_styles must not be empty")
+        raise WebsiteError("text_styles must not be empty")
     text_elements = _text_element_map(snippet)
     unknown = set(text_styles) - set(text_elements)
     if unknown:
-        raise WebsiteApiError(f"unknown text field(s) for text_styles: {sorted(unknown)}")
+        raise WebsiteError(f"unknown text field(s) for text_styles: {sorted(unknown)}")
     applied: dict[str, str] = {}
     for field_id, style_name in text_styles.items():
         if style_name not in _TEXT_STYLE_CLASSES:
-            raise WebsiteApiError(
+            raise WebsiteError(
                 f"invalid text style {style_name!r}; choose one of {sorted(_TEXT_STYLE_CLASSES)}"
             )
         el = text_elements[field_id]
@@ -358,20 +358,20 @@ def set_text_tags(
 ) -> dict[str, str]:
     """Change block-level HTML tags of semantic text fields (matching Odoo's block-format dropdown)."""
     if not text_tags:
-        raise WebsiteApiError("text_tags must not be empty")
+        raise WebsiteError("text_tags must not be empty")
     text_elements = _text_element_map(snippet)
     unknown = set(text_tags) - set(text_elements)
     if unknown:
-        raise WebsiteApiError(f"unknown text field(s) for text_tags: {sorted(unknown)}")
+        raise WebsiteError(f"unknown text field(s) for text_tags: {sorted(unknown)}")
     applied: dict[str, str] = {}
     for field_id, tag_name in text_tags.items():
         if tag_name not in _ALLOWED_BLOCK_TAGS:
-            raise WebsiteApiError(
+            raise WebsiteError(
                 f"invalid text tag {tag_name!r}; choose one of {sorted(_ALLOWED_BLOCK_TAGS)}"
             )
         el = text_elements[field_id]
         if el.tag.casefold() not in _ALLOWED_BLOCK_TAGS:
-            raise WebsiteApiError(
+            raise WebsiteError(
                 f"text field {field_id!r} (<{el.tag}>) is not a block text element"
             )
         el.tag = tag_name
@@ -386,11 +386,11 @@ def set_link_classes(
 ) -> dict[str, str]:
     """Set allowlisted Odoo/Bootstrap button and link classes on semantic link fields."""
     if not link_classes:
-        raise WebsiteApiError("link_classes must not be empty")
+        raise WebsiteError("link_classes must not be empty")
     link_elements = _link_element_map(snippet)
     unknown = set(link_classes) - set(link_elements)
     if unknown:
-        raise WebsiteApiError(f"unknown link field(s) for link_classes: {sorted(unknown)}")
+        raise WebsiteError(f"unknown link field(s) for link_classes: {sorted(unknown)}")
     applied: dict[str, str] = {}
     for field_id, raw_classes in link_classes.items():
         el = link_elements[field_id]

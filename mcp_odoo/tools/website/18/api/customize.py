@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 from lxml import etree
 from lxml.cssselect import CSSSelector
 
 from .dom import (
-    WebsiteApiError,
+    WebsiteError,
     _COL_LG_RE,
     _COL_MOBILE_RE,
     _CSS_COLOR_RE,
@@ -29,9 +30,6 @@ from .dom import (
     _split_selector_branches,
     _style_value,
 )
-
-if TYPE_CHECKING:
-    from .website_api import WebsiteApi
 
 
 _OPTION_TAGS = {
@@ -502,9 +500,9 @@ def _apply_column_count(target: etree._Element, raw_value: Any) -> None:
     try:
         count = int(raw_value)
     except (TypeError, ValueError) as exc:
-        raise WebsiteApiError(f"invalid column count {raw_value!r}") from exc
+        raise WebsiteError(f"invalid column count {raw_value!r}") from exc
     if count < 0 or count > 6:
-        raise WebsiteApiError("column count must be between 0 and 6")
+        raise WebsiteError("column count must be between 0 and 6")
     row = next((c for c in target if isinstance(c.tag, str) and "row" in _classes(c)), None)
     if count == 0:
         if row is not None:
@@ -605,10 +603,10 @@ def _apply_sizing_spec(
     try:
         value = int(requested)
     except (TypeError, ValueError) as exc:
-        raise WebsiteApiError(f"invalid {opt_name} {requested!r}") from exc
+        raise WebsiteError(f"invalid {opt_name} {requested!r}") from exc
     if not min_val <= value <= max_val:
         suffix = "'auto' or " if allow_auto else ""
-        raise WebsiteApiError(f"{opt_name} must be {suffix}between {min_val} and {max_val}")
+        raise WebsiteError(f"{opt_name} must be {suffix}between {min_val} and {max_val}")
     for target in targets:
         _set_classes(target, [t for t in _classes(target) if pattern.match(t)], False)
         if value > 0:
@@ -619,7 +617,7 @@ def _apply_sizing_spec(
 def _apply_bg_position(targets: list[etree._Element], requested: Any) -> Any:
     pos = str(requested or "").strip()
     if pos and not _CSS_POSITION_RE.match(pos):
-        raise WebsiteApiError(f"invalid background position {requested!r}")
+        raise WebsiteError(f"invalid background position {requested!r}")
     for target in targets:
         _set_style(target, "background-position", pos)
     return requested
@@ -630,7 +628,7 @@ def _apply_choices_option(
     definition: dict[str, Any],
     option_id: str,
     requested: Any,
-    api: WebsiteApi | None,
+    render_template_fn: Callable[[str], etree._Element] | None,
 ) -> Any:
     attrs = definition["attributes"]
     choices = definition["choices"]
@@ -659,12 +657,19 @@ def _apply_choices_option(
         None,
     )
     if choice is None:
-        raise WebsiteApiError(
+        raise WebsiteError(
             f"invalid value {requested!r} for option {option_id!r}; choose one of "
             f"{[item['label'] for item in choices]}"
         )
     for target in targets:
-        _apply_choice(target, choices, choice, attrs, api=api, requested=requested)
+        _apply_choice(
+            target,
+            choices,
+            choice,
+            attrs,
+            render_template_fn=render_template_fn,
+            requested=requested,
+        )
     return requested
 
 
@@ -673,7 +678,7 @@ def _apply_single_local_option(
     definition: dict[str, Any],
     option_id: str,
     requested: Any,
-    api: WebsiteApi | None,
+    render_template_fn: Callable[[str], etree._Element] | None,
 ) -> Any:
     attrs = definition["attributes"]
     for attr_name, spec in _SIZING_SPEC_BY_ATTR.items():
@@ -694,7 +699,7 @@ def _apply_single_local_option(
             _apply_background_image(target, "")
         return requested
     if definition["choices"]:
-        return _apply_choices_option(targets, definition, option_id, requested, api)
+        return _apply_choices_option(targets, definition, option_id, requested, render_template_fn)
     if definition["kind"] == "boolean":
         desired = _as_bool(requested)
         tokens = (attrs.get("data-toggle-class") or attrs.get("data-select-class") or "").split()
@@ -711,7 +716,7 @@ def apply_local_customize_options(
     selected: etree._Element,
     options: dict[str, Any],
     *,
-    api: WebsiteApi | None = None,
+    render_template_fn: Callable[[str], etree._Element] | None = None,
 ) -> dict[str, Any]:
     applied: dict[str, Any] = {}
     for option_id, requested in options.items():
@@ -727,7 +732,7 @@ def apply_local_customize_options(
             ]
             definition = matches[0] if len(matches) == 1 else None
         if definition is None:
-            raise WebsiteApiError(f"unknown customize option {option_id!r}")
+            raise WebsiteError(f"unknown customize option {option_id!r}")
         targets = _match_option_elements(
             catalog,
             selected,
@@ -737,7 +742,7 @@ def apply_local_customize_options(
             definition.get("apply_to"),
         ) or [selected]
         applied[definition["id"]] = _apply_single_local_option(
-            targets, definition, option_id, requested, api
+            targets, definition, option_id, requested, render_template_fn
         )
     return applied
 
@@ -748,17 +753,17 @@ def _apply_choice(
     choice: dict[str, Any],
     control_attrs: dict[str, Any] | None = None,
     *,
-    api: WebsiteApi | None = None,
+    render_template_fn: Callable[[str], etree._Element] | None = None,
     requested: Any = None,
 ) -> None:
     attrs = {**(control_attrs or {}), **choice["attributes"]}
     if "data-select-template" in attrs:
         template_key = str(attrs.get("data-select-template") or "").strip()
         if not template_key:
-            raise WebsiteApiError("empty template key in select-template option")
-        if api is None:
-            raise WebsiteApiError("WebsiteApi is required to apply template selection")
-        rendered = api.render_template(template_key)
+            raise WebsiteError("empty template key in select-template option")
+        if render_template_fn is None:
+            raise WebsiteError("render_template_fn is required to apply template selection")
+        rendered = render_template_fn(template_key)
         pieces = list(rendered) if rendered.tag in {"_fragment", "t"} else [rendered]
         for child in list(target):
             target.remove(child)

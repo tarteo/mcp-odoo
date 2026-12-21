@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -11,7 +12,6 @@ from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
 from ..api import (
-    WebsiteApi,
     apply_local_customize_options,
     customize_option_definitions,
     parse_view_arch,
@@ -299,7 +299,6 @@ def _collect_customize_data(
 
 
 def _apply_global_customize_options(
-    api: WebsiteApi,
     catalog: Any,
     options: dict[str, Any],
     website_id: int,
@@ -363,12 +362,13 @@ def _live_region_local_options(
 
 def _apply_region_customize_options(
     region: str,
-    api: WebsiteApi,
     catalog: Any,
     options: dict[str, Any],
     website: int,
     database: str | None,
     page_url: str = "/",
+    *,
+    render_template_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Apply global and live-discovered local customize options for a structural region (header/footer)."""
     global_defs = _global_customize_definitions(catalog)
@@ -382,7 +382,7 @@ def _apply_region_customize_options(
             local_opts[key] = value
 
     applied = (
-        _apply_global_customize_options(api, catalog, global_opts, website, database)
+        _apply_global_customize_options(catalog, global_opts, website, database)
         if global_opts
         else {}
     )
@@ -427,7 +427,7 @@ def _apply_region_customize_options(
             direct_only=True,
         ) or [arch_el]
         applied[definition["id"]] = _apply_single_local_option(
-            targets, definition, opt_id, opt_val, api
+            targets, definition, opt_id, opt_val, render_template_fn
         )
         context._save_view_section(view_id, arch_el, xpath, website, database)
     return applied
@@ -455,7 +455,7 @@ def list_customize_options(
 ) -> dict:
     """List Odoo editor option definitions from the rendered protected snippet API."""
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    catalog = context._website_api(database).render_snippet_catalog(website)
+    catalog = context._render_snippet_catalog(website, database)
     region = _REGION_TAGS.get(snippet or "")
     if snippet is None or (region is not None and item is None):
         options = _global_customize_definitions(catalog)
@@ -523,21 +523,29 @@ def apply_customize_options(
     if not options:
         raise ValueError("options must not be empty")
     website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    api = context._website_api(database)
-    catalog = api.render_snippet_catalog(website)
+    catalog = context._render_snippet_catalog(website, database)
+    render_fn = context._template_renderer(website, database)
     region = _REGION_TAGS.get(snippet or "")
     with context._editor_lock(website, url, database):
         if snippet is None:
-            applied = _apply_global_customize_options(api, catalog, options, website, database)
+            applied = _apply_global_customize_options(catalog, options, website, database)
         elif region is not None and item is None:
             applied = _apply_region_customize_options(
-                region, api, catalog, options, website, database, page_url=url
+                region,
+                catalog,
+                options,
+                website,
+                database,
+                page_url=url,
+                render_template_fn=render_fn,
             )
         else:
             target_el, save_target = context._open_editable_target(
                 snippet, occurrence, item, page, website, database
             )
-            applied = apply_local_customize_options(catalog, target_el, options, api=api)
+            applied = apply_local_customize_options(
+                catalog, target_el, options, render_template_fn=render_fn
+            )
             save_target()
     return {
         "website_id": website,

@@ -14,13 +14,17 @@ from pydantic import Field
 from mcp_odoo.tools.runtime import call, call_public, config, fetch_page_html
 
 from ..api import (
-    WebsiteApi,
+    WebsiteError,
     find_repeatable_item,
     find_snippet,
+    list_snippets,
     page_wrap,
     parse_view_arch,
+    render_snippet_catalog,
+    render_template,
     serialize_view,
     snippet_descriptions_from_element,
+    snippet_source_from_catalog,
 )
 
 _cfg = config
@@ -579,8 +583,55 @@ def _editor_target(
     return resolved_website_id, website.get("homepage_url") or "/", None
 
 
-def _website_api(database: str | None) -> WebsiteApi:
-    return WebsiteApi(_cfg().instance, database, _call)
+def _resolved_database(database: str | None) -> str:
+    resolved = database or _cfg().instance.database
+    if not resolved:
+        raise WebsiteError("database is required for website API operations")
+    return resolved
+
+
+def _template_renderer(website_id: int, database: str | None) -> Callable[[str], Any]:
+    db = _resolved_database(database)
+    return lambda key: render_template(_call, db, website_id, key)
+
+
+def _render_snippet_catalog(website_id: int, database: str | None) -> Any:
+    return render_snippet_catalog(
+        _call,
+        _cfg().instance.url,
+        _resolved_database(database),
+        website_id,
+    )
+
+
+def _list_snippets(
+    website_id: int,
+    database: str | None,
+    *,
+    search: str | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    return list_snippets(
+        _call,
+        _cfg().instance.url,
+        _resolved_database(database),
+        website_id,
+        search=search,
+        limit=limit,
+    )
+
+
+def _snippet_source_from_catalog(
+    catalog: Any,
+    snippet: str,
+    website_id: int,
+    database: str | None,
+) -> Any:
+    return snippet_source_from_catalog(
+        catalog,
+        snippet,
+        render_template_fn=_template_renderer(website_id, database),
+    )
 
 
 def _page_view_arch(page: dict, database: str | None) -> tuple[int, Any]:
