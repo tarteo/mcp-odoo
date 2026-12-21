@@ -79,8 +79,27 @@ def repeatable_elements(snippet: etree._Element) -> list[tuple[etree._Element, s
     return items
 
 
-SEMANTIC_TEXT_SPAN_CLASSES = frozenset(
-    {"s_pricelist_boxed_item_price", "s_pricelist_boxed_item_name", "s_number"}
+INLINE_TEXT_TAGS = frozenset(
+    {
+        "b",
+        "strong",
+        "i",
+        "em",
+        "u",
+        "s",
+        "del",
+        "code",
+        "small",
+        "mark",
+        "sub",
+        "sup",
+        "ins",
+        "abbr",
+        "cite",
+        "q",
+        "time",
+        "label",
+    }
 )
 FA_MODIFIER_CLASSES = frozenset(
     {
@@ -144,6 +163,28 @@ def icon_element_map(snippet: etree._Element) -> dict[str, etree._Element]:
     return {f"icon_{idx}": el for idx, el in enumerate(icons)}
 
 
+def _has_direct_text(element: etree._Element) -> bool:
+    if (element.text or "").strip():
+        return True
+    return any((child.tail or "").strip() for child in element)
+
+
+def _is_span_layout_wrapper(element: etree._Element) -> bool:
+    """True when an element arranges child <span>/<br>/<img> elements without direct prose."""
+    if _has_direct_text(element):
+        return False
+    has_span_child = False
+    for child in element:
+        if not isinstance(child.tag, str):
+            continue
+        child_tag = child.tag.casefold()
+        if child_tag == "span":
+            has_span_child = True
+        elif child_tag not in {"br", "img"}:
+            return False
+    return has_span_child
+
+
 def is_text_node(node: etree._Element) -> bool:
     if not isinstance(node.tag, str) or is_hidden(node):
         return False
@@ -159,24 +200,22 @@ def is_text_node(node: etree._Element) -> bool:
             or any(t.startswith(("fa-", "oi-", "carousel-")) for t in cls)
         ):
             return False
-        parent = node.getparent()
-        parent_tag = (
-            parent.tag.casefold()
-            if parent is not None and isinstance(parent.tag, str)
-            else ""
-        )
-        if parent_tag in TEXT_TAGS and not (cls & SEMANTIC_TEXT_SPAN_CLASSES):
-            # Allow semantic value spans nested inside wrapper spans inside <p> as well
+        if not element_text(node).strip() or _is_span_layout_wrapper(node):
             return False
-        # Check ancestors up to root: if inside TEXT_TAGS, only allow explicit semantic spans
-        anc = parent
+        anc = node.getparent()
         while anc is not None and isinstance(anc.tag, str):
-            if anc.tag.casefold() in TEXT_TAGS:
-                return bool(cls & SEMANTIC_TEXT_SPAN_CLASSES) and bool(
-                    serialize_inner_html(node).strip()
-                )
+            anc_tag = anc.tag.casefold()
+            if anc_tag in TEXT_TAGS:
+                return _is_span_layout_wrapper(anc)
+            if anc_tag == "span":
+                if not _is_span_layout_wrapper(anc):
+                    return False
+            elif anc_tag in INLINE_TEXT_TAGS:
+                return False
+            else:
+                return True
             anc = anc.getparent()
-        return bool(serialize_inner_html(node).strip())
+        return True
     return False
 
 

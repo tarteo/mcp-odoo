@@ -2262,6 +2262,61 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         edit_snippet_elements(section, {"text_3": "£2.20"}, None, None, None, None)
         self.assertEqual(section.xpath('.//span[contains(@class, "s_pricelist_boxed_item_price")]')[0].text, "£2.20")
 
+    def test_generic_structured_leaf_spans_without_snippet_specific_classes(self) -> None:
+        page = parse_view_arch(
+            '<t><div id="wrap">'
+            '<section data-snippet="s_custom_menu">'
+            '<p class="custom_title d-flex">'
+            '<span class="d-flex flex-grow-1">'
+            '<span class="custom_item_name">Espresso</span>'
+            '<span class="custom_item_line border-top"/>'
+            '</span>'
+            '<span class="custom_item_price ms-auto">$4.10</span>'
+            '</p>'
+            '<p class="lead">'
+            '<span class="custom_metric display-1-fs">12k</span><br/>'
+            '<span class="h5-fs">Useful options</span>'
+            '</p>'
+            '<h1 class="display-1"><span class="display-4-fs">Embark on your</span><br/>Next Adventure</h1>'
+            '<blockquote>'
+            '<div class="author"><span class="o_small"><strong>Paul</strong><br/><span class="text-muted">CEO</span></span></div>'
+            '</blockquote>'
+            '</section>'
+            '</div></t>'
+        )
+        desc = snippet_descriptions(page)[0]
+        values = [field["value"] for field in desc["text_fields"]]
+        self.assertEqual(
+            values,
+            [
+                '<span class="d-flex flex-grow-1"><span class="custom_item_name">Espresso</span><span class="custom_item_line border-top"></span></span><span class="custom_item_price ms-auto">$4.10</span>',
+                "Espresso",
+                "$4.10",
+                '<span class="custom_metric display-1-fs">12k</span><br><span class="h5-fs">Useful options</span>',
+                "12k",
+                "Useful options",
+                '<span class="display-4-fs">Embark on your</span><br>Next Adventure',
+                '<div class="author"><span class="o_small"><strong>Paul</strong><br><span class="text-muted">CEO</span></span></div>',
+                '<strong>Paul</strong><br><span class="text-muted">CEO</span>',
+            ],
+        )
+        self.assertTrue(desc["text_fields"][0].get("composite"))
+        self.assertTrue(desc["text_fields"][3].get("composite"))
+        self.assertNotIn("composite", desc["text_fields"][6])
+
+        section = page.xpath(".//section")[0]
+        edit_snippet_elements(
+            section,
+            {"text_1": "Latte", "text_2": "$4.50", "text_5": "Happy clients"},
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(section.xpath('.//span[contains(@class, "custom_item_name")]')[0].text, "Latte")
+        self.assertEqual(section.xpath('.//span[contains(@class, "custom_item_price")]')[0].text, "$4.50")
+        self.assertEqual(section.xpath('.//span[contains(@class, "h5-fs")]')[0].text, "Happy clients")
+
     def test_mega_menu_root_option_ids_isolated_from_descendants_and_template_swap(self) -> None:
         catalog = parse_view_arch(
             '<root><div id="snippet_options">'
