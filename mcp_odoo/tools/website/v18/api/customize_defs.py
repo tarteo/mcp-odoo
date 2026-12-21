@@ -417,6 +417,39 @@ def sizing_option_definitions(
     return defs
 
 
+def _is_descendant_target(
+    catalog: etree._Element,
+    selected: etree._Element | None,
+    base_target: etree._Element | None,
+    selector: str,
+) -> bool:
+    return bool(
+        selected is not None
+        and base_target is not None
+        and not selector_matches(catalog, selected, selector)
+        and not (
+            selected.tag == "root"
+            and "o_mega_menu" in element_classes(selected)
+            and base_target.getparent() is selected
+            and str(base_target.tag).casefold() == "section"
+        )
+    )
+
+
+def _assign_option_ids(entries: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    # Number root-level options before descendant options so child elements (like <img> or .fa)
+    # cannot shift root option IDs (e.g. MegaMenuLayout's `size`) across template changes.
+    used: dict[str, int] = {}
+    for scope_descendant in (False, True):
+        for base, entry in entries:
+            if (entry.get("scope") == "descendant") != scope_descendant:
+                continue
+            index = used.get(base, 0)
+            used[base] = index + 1
+            entry["id"] = f"{base}_{index}" if index else base
+    return [entry for _, entry in entries]
+
+
 def customize_option_definitions(
     catalog: etree._Element,
     selected: etree._Element | None = None,
@@ -424,8 +457,7 @@ def customize_option_definitions(
     direct_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract stable option metadata from Odoo's rendered snippets template."""
-    definitions: list[dict[str, Any]] = []
-    used: dict[str, int] = {}
+    pending: list[tuple[str, dict[str, Any]]] = []
     for container in catalog.xpath('.//*[@id="snippet_options"]//*[@data-selector]'):
         selector = str(container.get("data-selector") or "")
         exclude = container.get("data-exclude")
@@ -442,9 +474,11 @@ def customize_option_definitions(
             continue
 
         if container_js == "sizing_x" and selected is not None and base_target is not None:
-            definitions.extend(
-                sizing_option_definitions(base_target, selector, exclude, target_sel, used)
+            sizing_defs = sizing_option_definitions(
+                base_target, selector, exclude, target_sel, {}
             )
+            for sizing_entry in sizing_defs:
+                pending.append((sizing_entry["id"], sizing_entry))
             continue
 
         for control in control_elements(container):
@@ -462,16 +496,13 @@ def customize_option_definitions(
                 or re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-")
                 or "option"
             )
-            index = used.get(base, 0)
-            used[base] = index + 1
-            option_id = f"{base}_{index}" if index else base
             choices = extract_choices(control)
             kind = option_kind(control, choices)
             current_value = option_current_value(target, control, choices, kind)
             for choice in choices:
                 choice["active"] = choice_active(target, control, choice)
             entry: dict[str, Any] = {
-                "id": option_id,
+                "id": base,
                 "label": label,
                 "section": container_js,
                 "kind": kind,
@@ -485,17 +516,7 @@ def customize_option_definitions(
                 "target_tag": target.tag if target is not None else None,
                 "target_class": target.get("class") if target is not None else None,
             }
-            if (
-                selected is not None
-                and base_target is not None
-                and not selector_matches(catalog, selected, selector)
-                and not (
-                    selected.tag == "root"
-                    and "o_mega_menu" in element_classes(selected)
-                    and base_target.getparent() is selected
-                    and str(base_target.tag).casefold() == "section"
-                )
-            ):
+            if _is_descendant_target(catalog, selected, base_target, selector):
                 entry["scope"] = "descendant"
-            definitions.append(entry)
-    return definitions
+            pending.append((base, entry))
+    return _assign_option_ids(pending)

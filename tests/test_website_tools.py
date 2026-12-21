@@ -2262,6 +2262,120 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         edit_snippet_elements(section, {"text_3": "£2.20"}, None, None, None, None)
         self.assertEqual(section.xpath('.//span[contains(@class, "s_pricelist_boxed_item_price")]')[0].text, "£2.20")
 
+    def test_mega_menu_root_option_ids_isolated_from_descendants_and_template_swap(self) -> None:
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="FontAwesome" data-selector=".fa">'
+            '<we-select string="Size"><we-button data-select-class="fa-2x">2x</we-button></we-select>'
+            '</div>'
+            '<div data-js="ImageTools" data-selector="img">'
+            '<we-button-group string="Size" data-css-property="width">'
+            '<we-button data-select-style="50%">50%</we-button>'
+            '</we-button-group></div>'
+            '<div data-js="MegaMenuLayout" data-selector=".o_mega_menu">'
+            '<we-select string="Template" data-name="mega_menu_template_opt">'
+            '<we-button data-select-template="website.s_mega_menu_images_subtitles">Images Subtitles</we-button>'
+            '</we-select>'
+            '<we-select string="Size">'
+            '<we-button data-select-class="">Full-Width</we-button>'
+            '<we-button data-select-class="o_mega_menu_container_size">Narrow</we-button>'
+            '</we-select>'
+            '</div>'
+            '</div></root>'
+        )
+        old_menu = website_services.regions.mega_menu_root(
+            '<section class="s_mega_menu_icons"><i class="fa fa-star"></i><img src="/a.png"/></section>',
+            "",
+        )
+        defs = customize_option_definitions(catalog, old_menu)
+        by_section = {d["section"]: d for d in defs if d["label"] == "Size"}
+        self.assertEqual(by_section["MegaMenuLayout"]["id"], "size")
+        self.assertNotIn("scope", by_section["MegaMenuLayout"])
+        self.assertEqual(by_section["FontAwesome"]["id"], "size_1")
+        self.assertEqual(by_section["FontAwesome"]["scope"], "descendant")
+        self.assertEqual(by_section["ImageTools"]["id"], "size_2")
+        self.assertEqual(by_section["ImageTools"]["scope"], "descendant")
+
+        new_template = parse_view_arch(
+            '<section class="s_mega_menu_images_subtitles"><img src="/b.png"/><h4>Team</h4></section>'
+        )
+        stored = {
+            "id": 11,
+            "name": "Mega",
+            "mega_menu_content": '<section class="s_mega_menu_icons"><i class="fa fa-star"></i><img src="/a.png"/></section>',
+            "mega_menu_classes": "",
+        }
+        with (
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer", return_value=lambda _k: new_template),
+            patch("mcp_odoo.tools.website.v18.services.rpc.read_one", return_value=stored),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as rpc_call,
+        ):
+            res = website_18.edit_mega_menu(
+                menu_id=11,
+                website_id=1,
+                options={
+                    "mega_menu_template_opt": "website.s_mega_menu_images_subtitles",
+                    "size": "o_mega_menu_container_size",
+                },
+            )
+        self.assertTrue(res["saved"])
+        self.assertEqual(res["options"]["size"], "o_mega_menu_container_size")
+        write_vals = rpc_call.call_args.args[2][1]
+        self.assertIn("s_mega_menu_images_subtitles", write_vals["mega_menu_content"])
+        self.assertIn("o_mega_menu_container_size", write_vals["mega_menu_classes"])
+
+    def test_apply_local_customize_options_remaps_shifted_root_ids_and_exposes_new_options(self) -> None:
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="OldSection" data-selector="section.s_old">'
+            '<we-select string="Size"><we-button data-select-class="old-sm">Small</we-button></we-select>'
+            '</div>'
+            '<div data-js="MegaMenuLayout" data-selector=".o_mega_menu">'
+            '<we-select string="Template" data-name="mega_menu_template_opt">'
+            '<we-button data-select-template="website.s_new">New</we-button>'
+            '</we-select>'
+            '<we-select string="Size">'
+            '<we-button data-select-class="">Full-Width</we-button>'
+            '<we-button data-select-class="o_mega_menu_container_size">Narrow</we-button>'
+            '</we-select>'
+            '</div>'
+            '<div data-js="NewSection" data-selector="section.s_new">'
+            '<we-select string="Tone" data-name="tone_opt">'
+            '<we-button data-select-class="tone-warm">Warm</we-button>'
+            '</we-select>'
+            '</div>'
+            '</div></root>'
+        )
+        selected = website_services.regions.mega_menu_root('<section class="s_old"><p>Old</p></section>', "")
+        # Before template swap, OldSection Size is `size` and MegaMenuLayout Size is `size_1`.
+        applied = apply_local_customize_options(
+            catalog,
+            selected,
+            {
+                "mega_menu_template_opt": "website.s_new",
+                "size_1": "o_mega_menu_container_size",
+                "tone_opt": "tone-warm",
+            },
+            render_template_fn=lambda _k: parse_view_arch('<section class="s_new"><p>New</p></section>'),
+        )
+        self.assertIn("o_mega_menu_container_size", selected.get("class"))
+        self.assertIn("tone-warm", selected.xpath("./section")[0].get("class"))
+        self.assertEqual(applied["size"], "o_mega_menu_container_size")
+        self.assertEqual(applied["tone_opt"], "tone-warm")
+
+        # If an option from the old template disappears and another option shifts into its old ID,
+        # passing the old ID must still fail rather than silently mutating the shifted control.
+        selected2 = website_services.regions.mega_menu_root('<section class="s_old"><p>Old</p></section>', "")
+        with self.assertRaisesRegex(WebsiteError, "unknown customize option 'size'"):
+            apply_local_customize_options(
+                catalog,
+                selected2,
+                {"mega_menu_template_opt": "website.s_new", "size": "old-sm"},
+                render_template_fn=lambda _k: parse_view_arch('<section class="s_new"><p>New</p></section>'),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

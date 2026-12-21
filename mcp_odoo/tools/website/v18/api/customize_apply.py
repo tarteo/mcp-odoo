@@ -312,6 +312,35 @@ def apply_single_local_option(
     return requested
 
 
+def _definition_signature(definition: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        definition.get("section"),
+        definition.get("selector"),
+        definition.get("exclude"),
+        definition.get("target"),
+        definition.get("apply_to"),
+        definition.get("label"),
+        definition.get("kind"),
+        tuple(sorted(dict(definition.get("attributes") or {}).items())),
+        tuple(
+            (str(ch.get("value") or ""), str(ch.get("label") or ""))
+            for ch in (definition.get("choices") or ())
+        ),
+    )
+
+
+def _lookup_definition(definitions: list[dict[str, Any]], option_id: str) -> dict[str, Any] | None:
+    definition = next((item for item in definitions if item["id"] == option_id), None)
+    if definition is None:
+        matches = [
+            item
+            for item in definitions
+            if str(item["label"]).strip().casefold() == option_id.strip().casefold()
+        ]
+        definition = matches[0] if len(matches) == 1 else None
+    return definition
+
+
 def apply_local_customize_options(
     catalog: etree._Element,
     selected: etree._Element,
@@ -320,18 +349,30 @@ def apply_local_customize_options(
     render_template_fn: Callable[[str], etree._Element] | None = None,
 ) -> dict[str, Any]:
     applied: dict[str, Any] = {}
+    initial_definitions = customize_option_definitions(catalog, selected)
     for option_id, requested in options.items():
-        # Recompute definitions per option so earlier structural changes (e.g. layout_column)
-        # immediately expose newly applicable targets.
+        # Recompute definitions per option so earlier structural changes (e.g. layout_column or
+        # mega_menu_template_opt) immediately expose newly applicable targets, while preserving
+        # pre-mutation control identities if option indices shift.
         definitions = customize_option_definitions(catalog, selected)
-        definition = next((item for item in definitions if item["id"] == option_id), None)
-        if definition is None:
-            matches = [
-                item
-                for item in definitions
-                if str(item["label"]).strip().casefold() == option_id.strip().casefold()
-            ]
-            definition = matches[0] if len(matches) == 1 else None
+        initial_def = _lookup_definition(initial_definitions, option_id)
+        definition = None
+        if initial_def is not None:
+            sig = _definition_signature(initial_def)
+            sig_matches = [item for item in definitions if _definition_signature(item) == sig]
+            if len(sig_matches) == 1:
+                definition = sig_matches[0]
+            elif len(sig_matches) > 1:
+                same_sig_initial = [
+                    item for item in initial_definitions if _definition_signature(item) == sig
+                ]
+                occ = next(
+                    (idx for idx, item in enumerate(same_sig_initial) if item["id"] == initial_def["id"]),
+                    0,
+                )
+                definition = sig_matches[min(occ, len(sig_matches) - 1)]
+        else:
+            definition = _lookup_definition(definitions, option_id)
         if definition is None:
             all_ids = [item["id"] for item in definitions]
             close = difflib.get_close_matches(option_id, all_ids, n=5, cutoff=0.3)
