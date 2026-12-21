@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -17,10 +18,16 @@ from .xml import (
 )
 
 _CATALOG_CACHE: dict[tuple[str, str, int, int], etree._Element] = {}
+_CATALOG_CACHE_LOCK = threading.Lock()
 
 
-def clear_catalog_cache() -> None:
-    _CATALOG_CACHE.clear()
+def clear_catalog_cache(website_id: int | None = None) -> None:
+    with _CATALOG_CACHE_LOCK:
+        if website_id is None:
+            _CATALOG_CACHE.clear()
+        else:
+            for key in [k for k in _CATALOG_CACHE if k[2] == website_id]:
+                _CATALOG_CACHE.pop(key, None)
 
 
 def render_template(
@@ -65,18 +72,19 @@ def render_snippet_catalog(
     if rpc is None:
         raise WebsiteError("an authenticated Odoo RPC callback is required")
     cache_key = (instance_url, database, website_id, id(rpc))
-    cached = _CATALOG_CACHE.get(cache_key)
-    if cached is not None:
-        return copy.deepcopy(cached)
-    root = render_template(
-        rpc,
-        database,
-        website_id,
-        "website.snippets",
-        rendering_bundle=True,
-    )
-    _CATALOG_CACHE[cache_key] = copy.deepcopy(root)
-    return root
+    with _CATALOG_CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(cache_key)
+        if cached is not None:
+            return copy.deepcopy(cached)
+        root = render_template(
+            rpc,
+            database,
+            website_id,
+            "website.snippets",
+            rendering_bundle=True,
+        )
+        _CATALOG_CACHE[cache_key] = copy.deepcopy(root)
+        return root
 
 
 def list_snippets_from_catalog(

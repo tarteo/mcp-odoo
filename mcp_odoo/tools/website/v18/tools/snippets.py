@@ -10,6 +10,7 @@ from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
 from ..api import (
+    extract_snippet_spacing,
     find_repeatable_item,
     insert_child_at,
     insert_snippet_element,
@@ -21,6 +22,7 @@ from .params import (
     BackgroundImagesParam,
     DeviceVisibilityParam,
     DuplicateItemsParam,
+    IconsParam,
     ImagesParam,
     ItemParam,
     LinkClassesParam,
@@ -145,6 +147,14 @@ def list_page_snippets(
             record.get("mega_menu_classes") or "",
         )
         desc = snippet_descriptions_from_element(selected)
+        section_el = next(
+            (c for c in selected if isinstance(c.tag, str) and c.tag.casefold() == "section"),
+            None,
+        )
+        if section_el is not None:
+            section_spacing = extract_snippet_spacing(section_el)
+            if section_spacing:
+                desc["spacing"] = section_spacing
         desc["key"] = f"o_mega_menu_{menu_id}"
         desc["name"] = record.get("name") or f"o_mega_menu_{menu_id}"
         desc["region"] = "mega_menu"
@@ -226,6 +236,7 @@ def insert_snippet(
     links: LinksParam = None,
     images: ImagesParam = None,
     background_images: BackgroundImagesParam = None,
+    icons: IconsParam = None,
     duplicate_items: DuplicateItemsParam = None,
     remove_items: RemoveItemsParam = None,
     device_visibility: DeviceVisibilityParam = None,
@@ -293,6 +304,7 @@ def insert_snippet(
             link_classes=link_classes,
             images=images,
             background_images=background_images,
+            icons=icons,
             duplicate_items=duplicate_items,
             remove_items=remove_items,
             device_visibility=device_visibility,
@@ -302,6 +314,8 @@ def insert_snippet(
             text_tags=text_tags,
         )
         save_fn()
+        if not is_footer_insert:
+            page = views.refresh_cow_page(page, website, url, database)
         result.update(meta)
     return {"website_id": website, "page_id": page and page["id"], "page_url": url, **result}
 
@@ -329,6 +343,7 @@ def edit_snippet(
     links: LinksParam = None,
     images: ImagesParam = None,
     background_images: BackgroundImagesParam = None,
+    icons: IconsParam = None,
     duplicate_items: DuplicateItemsParam = None,
     remove_items: RemoveItemsParam = None,
     device_visibility: DeviceVisibilityParam = None,
@@ -364,6 +379,7 @@ def edit_snippet(
             link_classes=link_classes,
             images=images,
             background_images=background_images,
+            icons=icons,
             duplicate_items=duplicate_items,
             remove_items=remove_items,
             device_visibility=device_visibility,
@@ -373,6 +389,7 @@ def edit_snippet(
             text_tags=text_tags,
         )
         save_page()
+        page = views.refresh_cow_page(page, website, url, database)
         result.update({"snippet": snippet, "occurrence": occurrence, "saved": True})
     return {
         "website_id": website,
@@ -407,6 +424,8 @@ def remove_snippet(
             raise ValueError("the selected snippet has no parent")
         parent.remove(selected)
         save_target()
+        if snippet != "o_footer":
+            page = views.refresh_cow_page(page, website, url, database)
     return {
         "website_id": website,
         "page_id": page and page["id"],

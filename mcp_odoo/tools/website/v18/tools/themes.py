@@ -268,8 +268,13 @@ def switch_theme(
         {"context": {"website_id": resolved}},
         database,
     )
+    catalog.clear_catalog_cache(resolved)
+    refreshed = next(
+        (item for item in available_themes(database) if item.get("id") == selected["id"]),
+        selected,
+    )
     return {
         "website_id": resolved,
-        "theme": selected,
+        "theme": refreshed,
         "action": result,
     }

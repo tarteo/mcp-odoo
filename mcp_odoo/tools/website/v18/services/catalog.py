@@ -9,6 +9,10 @@ from ..api import catalog as api_catalog
 from . import rpc
 
 
+def clear_catalog_cache(website_id: int | None = None) -> None:
+    api_catalog.clear_catalog_cache(website_id)
+
+
 def template_renderer(website_id: int, database: str | None) -> Callable[[str], Any]:
     db = rpc.resolved_database(database)
     return lambda key: api_catalog.render_template(rpc.call, db, website_id, key)

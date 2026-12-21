@@ -165,6 +165,14 @@ def control_elements(container: etree._Element) -> list[etree._Element]:
 
 
 def control_label(control: etree._Element, fallback: str) -> str:
+    parent = control.getparent()
+    parent_row_label = (
+        parent.get("string")
+        if parent is not None and isinstance(parent.tag, str) and parent.tag.casefold() == "we-row"
+        else None
+    )
+    css_prop = control.get("data-css-property")
+    attr_name = control.get("data-attribute-name")
     raw = (
         control.get("string")
         or control.get("title")
@@ -172,6 +180,10 @@ def control_label(control: etree._Element, fallback: str) -> str:
         or control.get("data-name")
         or control.get("data-variable")
         or control.get("data-color")
+        or (f"{parent_row_label} {css_prop}" if parent_row_label and css_prop else None)
+        or parent_row_label
+        or css_prop
+        or attr_name
         or " ".join(" ".join(control.itertext()).split())
         or " ".join(
             str(ch.get("string") or "").strip()
@@ -441,21 +453,32 @@ def customize_option_definitions(
             current_value = option_current_value(target, control, choices, kind)
             for choice in choices:
                 choice["active"] = choice_active(target, control, choice)
-            definitions.append(
-                {
-                    "id": option_id,
-                    "label": label,
-                    "section": container_js,
-                    "kind": kind,
-                    "value": current_value,
-                    "choices": choices,
-                    "attributes": dict(control.attrib),
-                    "selector": selector,
-                    "exclude": exclude,
-                    "target": target_sel,
-                    "apply_to": apply_to,
-                    "target_tag": target.tag if target is not None else None,
-                    "target_class": target.get("class") if target is not None else None,
-                }
-            )
+            entry: dict[str, Any] = {
+                "id": option_id,
+                "label": label,
+                "section": container_js,
+                "kind": kind,
+                "value": current_value,
+                "choices": choices,
+                "attributes": dict(control.attrib),
+                "selector": selector,
+                "exclude": exclude,
+                "target": target_sel,
+                "apply_to": apply_to,
+                "target_tag": target.tag if target is not None else None,
+                "target_class": target.get("class") if target is not None else None,
+            }
+            if (
+                selected is not None
+                and base_target is not None
+                and not selector_matches(catalog, selected, selector)
+                and not (
+                    selected.tag == "root"
+                    and "o_mega_menu" in element_classes(selected)
+                    and base_target.getparent() is selected
+                    and str(base_target.tag).casefold() == "section"
+                )
+            ):
+                entry["scope"] = "descendant"
+            definitions.append(entry)
     return definitions

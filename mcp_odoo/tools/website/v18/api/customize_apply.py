@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import difflib
 import re
 from collections.abc import Callable
 from typing import Any
@@ -322,7 +323,19 @@ def apply_local_customize_options(
             ]
             definition = matches[0] if len(matches) == 1 else None
         if definition is None:
-            raise WebsiteError(f"unknown customize option {option_id!r}")
+            all_ids = [item["id"] for item in definitions]
+            close = difflib.get_close_matches(option_id, all_ids, n=5, cutoff=0.3)
+            hint = f"; did you mean {close}?" if close else f"; available options: {all_ids[:15]}"
+            raise WebsiteError(f"unknown customize option {option_id!r}{hint}")
+        if definition.get("scope") == "descendant" and (
+            selected.get("data-snippet") is not None
+            or str(selected.tag).casefold() == "section"
+            or "o_mega_menu" in element_classes(selected)
+        ):
+            raise WebsiteError(
+                f"option {option_id!r} targets a child element (<{definition.get('target_tag')}>) "
+                "rather than the snippet root; pass item='col_0' / 'item_0' / 'image_0' to target a specific element"
+            )
         targets = match_option_elements(
             catalog,
             selected,
@@ -385,7 +398,19 @@ def apply_choice(
             for token in str(item["attributes"].get("data-select-class") or "").split()
         }
         set_classes(target, list(all_classes), False)
-        set_classes(target, str(attrs.get("data-select-class") or "").split(), True)
+        selected_classes = str(attrs.get("data-select-class") or "").split()
+        set_classes(target, selected_classes, True)
+        if "data-is-animation-type-selection" in attrs and not selected_classes:
+            anim_classes = [
+                tok
+                for tok in element_classes(target)
+                if tok == "o_animate" or tok.startswith(("o_animate_", "o_anim_"))
+            ]
+            set_classes(target, anim_classes, False)
+            for prop in ("animation-delay", "animation-duration", "--wanim-intensity"):
+                set_style(target, prop, "")
+            target.attrib.pop("data-scroll-zone-start", None)
+            target.attrib.pop("data-scroll-zone-end", None)
     if "data-toggle-class" in attrs:
         desired = True if requested is None else (False if requested is False else True)
         set_classes(target, str(attrs.get("data-toggle-class") or "").split(), desired)

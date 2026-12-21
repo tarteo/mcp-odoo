@@ -2020,6 +2020,189 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             "main",
         )
 
+    def test_edit_mega_menu_routes_spacing_to_inner_section_and_clears_wrapper_spacing(self) -> None:
+        catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
+        stored = {
+            "id": 24,
+            "name": "Produce",
+            "mega_menu_content": '<section class="s_mega_menu pt16 pb16 o_cc o_cc1"><h4>Title</h4></section>',
+            "mega_menu_classes": "pt24 pb24 o_mega_menu_container_size",
+        }
+        with (
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.rpc.read_one", return_value=stored),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as rpc_call,
+        ):
+            res = website_18.edit_mega_menu(
+                menu_id=24,
+                spacing={"top": 32, "bottom": 8},
+            )
+            listed = website_18.list_page_snippets(region="mega_menu", menu_id=24)["snippets"][0]
+
+        self.assertEqual(res["spacing"], {"top": 32, "bottom": 8})
+        write_vals = rpc_call.call_args.args[2][1]
+        self.assertIn("pt32", write_vals["mega_menu_content"])
+        self.assertIn("pb8", write_vals["mega_menu_content"])
+        self.assertNotIn("pt24", write_vals.get("mega_menu_classes", ""))
+        self.assertNotIn("pb24", write_vals.get("mega_menu_classes", ""))
+        self.assertIn("o_mega_menu_container_size", write_vals["mega_menu_classes"])
+        self.assertEqual(listed["spacing"], {"top": 16, "bottom": 16})
+
+    def test_unknown_customize_option_includes_suggestions_and_available_ids(self) -> None:
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="ColoredLevelBackground" data-selector="section">'
+            '<we-colorpicker data-name="bg_color_opt" data-color-prefix="bg-" data-with-combinations="1"/>'
+            '</div>'
+            '<div data-js="Header" data-selector="header">'
+            '<we-select data-name="header-template" data-variable="header-template">'
+            '<we-button data-customize-website-variable="\'default\'">Default</we-button>'
+            '</we-select>'
+            '</div>'
+            '</div></root>'
+        )
+        snippet = parse_view_arch('<section data-snippet="s_text_block"><p>Hi</p></section>')
+        with self.assertRaisesRegex(WebsiteError, "bg_color_opt"):
+            apply_local_customize_options(catalog, snippet, {"bg_color": "o_cc2"})
+        with self.assertRaisesRegex(ValueError, "header-template"):
+            website_services.customize.apply_global_customize_options(
+                catalog, {"header_tmplate": "'default'"}, 1, "main"
+            )
+
+    def test_section_level_descendant_option_requires_item_and_animation_reset_clears_anim_classes(self) -> None:
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="WebsiteAnimate" data-selector=".o_animable, section .row > div">'
+            '<we-select data-is-animation-type-selection="true" string="Animation">'
+            '<we-button data-select-class="">None</we-button>'
+            '<we-button data-select-class="o_animate">On Appearance</we-button>'
+            '</we-select>'
+            '<we-select data-name="animation_effect_opt" string="Effect">'
+            '<we-button data-select-class="">None</we-button>'
+            '<we-button data-select-class="o_anim_fade_in">Fade</we-button>'
+            '</we-select>'
+            '</div></div></root>'
+        )
+        snippet = parse_view_arch(
+            '<section data-snippet="s_three_columns"><div class="container"><div class="row">'
+            '<div class="col-lg-4"><p>One</p></div>'
+            '<div class="col-lg-4"><p>Two</p></div>'
+            '</div></div></section>'
+        )
+        with self.assertRaisesRegex(WebsiteError, "pass item='col_0'"):
+            apply_local_customize_options(catalog, snippet, {"animation": "o_animate"})
+
+        col0 = website_api.find_repeatable_item(snippet, "col_0")
+        apply_local_customize_options(
+            catalog,
+            col0,
+            {"animation": "o_animate", "animation_effect_opt": "o_anim_fade_in"},
+        )
+        self.assertIn("o_animate", col0.get("class"))
+        self.assertIn("o_anim_fade_in", col0.get("class"))
+
+        apply_local_customize_options(catalog, col0, {"animation": ""})
+        cls = col0.get("class") or ""
+        self.assertNotIn("o_animate", cls)
+        self.assertNotIn("o_anim_fade_in", cls)
+
+    def test_customize_defs_generate_readable_ids_from_row_or_css_property(self) -> None:
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="Box" data-selector="section">'
+            '<we-row string="Box">'
+            '<we-colorpicker data-css-property="border-color" data-color-prefix="border-"/>'
+            '<we-input data-css-property="border-width" data-unit="px"/>'
+            '</we-row>'
+            '</div></div></root>'
+        )
+        snippet = parse_view_arch('<section data-snippet="s_text_block"><p>Hi</p></section>')
+        defs = customize_option_definitions(catalog, snippet)
+        self.assertEqual([d["id"] for d in defs], ["box-border-color", "box-border-width"])
+
+    def test_insert_snippet_refreshes_cow_page_id_after_save(self) -> None:
+        generic_page = {"id": 3, "url": "/contactus", "website_id": False, "view_id": [50, "Contact"]}
+        forked_page = {"id": 12, "url": "/contactus", "website_id": [1, "Site A"], "view_id": [99, "Contact"]}
+        root = parse_view_arch('<t><div id="wrap" class="oe_structure"/></t>')
+        source = parse_view_arch('<section data-snippet="s_text_block"><p>Hi</p></section>')
+        with (
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/contactus", generic_page)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=parse_view_arch('<root><div id="snippet_options"/></root>')),
+            patch("mcp_odoo.tools.website.v18.services.catalog.snippet_source_from_catalog", return_value=source),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.views.page_view_arch", return_value=(50, root)),
+            patch("mcp_odoo.tools.website.v18.services.views.save_page_view"),
+            patch("mcp_odoo.tools.website.v18.services.views.page_record", return_value=forked_page) as refresh,
+        ):
+            res = insert_snippet("s_text_block", page_id=3, website_id=1)
+
+        refresh.assert_called_once_with(None, "/contactus", 1, None)
+        self.assertEqual(res["page_id"], 12)
+
+    def test_switch_theme_clears_catalog_cache_and_returns_refreshed_state(self) -> None:
+        with (
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch(
+                "mcp_odoo.tools.website.v18.tools.themes.available_themes",
+                side_effect=[
+                    [{"id": 45, "name": "theme_test", "shortdesc": "Theme Test", "state": "uninstalled"}],
+                    [{"id": 45, "name": "theme_test", "shortdesc": "Theme Test", "state": "installed"}],
+                ],
+            ),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_public", return_value={}),
+            patch("mcp_odoo.tools.website.v18.services.catalog.clear_catalog_cache") as clear_cache,
+        ):
+            result = switch_theme("theme_test", website_id=1)
+
+        clear_cache.assert_called_once_with(1)
+        self.assertEqual(result["theme"]["state"], "installed")
+
+    def test_standalone_icon_discovery_and_editing_and_semantic_leaf_spans(self) -> None:
+        page = parse_view_arch(
+            '<t><div id="wrap">'
+            '<section class="s_cover" data-snippet="s_cover">'
+            '<i class="bg-o-color-4 d-block fa fa-2x fa-bug mx-auto rounded-circle text-o-color-1"></i>'
+            '<h1>Hero</h1>'
+            '<p class="s_pricelist_boxed_item_title">'
+            '<span class="s_pricelist_boxed_item_name">Carrots</span>'
+            '<span class="ms-auto s_pricelist_boxed_item_price">$3.00</span>'
+            '</p>'
+            '</section>'
+            '</div></t>'
+        )
+        desc = snippet_descriptions(page)[0]
+        self.assertEqual(len(desc["icons"]), 1)
+        self.assertEqual(desc["icons"][0]["value"], "fa-bug")
+        self.assertTrue(desc["text_fields"][1].get("composite"))
+        self.assertEqual(desc["text_fields"][2]["value"], "Carrots")
+        self.assertEqual(desc["text_fields"][3]["value"], "$3.00")
+
+        section = page.xpath(".//section")[0]
+        applied = website_api.set_snippet_icons(section, {"icon_0": "fa-leaf"})
+        self.assertEqual(applied, {"icon_0": "fa-leaf"})
+        cls = section.xpath(".//i")[0].get("class").split()
+        self.assertIn("fa-leaf", cls)
+        self.assertIn("fa-2x", cls)
+        self.assertIn("bg-o-color-4", cls)
+        self.assertNotIn("fa-bug", cls)
+
+        edit_snippet_elements(section, {"text_3": "£2.20"}, None, None, None, None)
+        self.assertEqual(section.xpath('.//span[contains(@class, "s_pricelist_boxed_item_price")]')[0].text, "£2.20")
+
+    def test_edit_website_name_includes_header_brand_slot_note(self) -> None:
+        with (
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call"),
+            patch(
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
+                return_value={"id": 1, "name": "Farm", "domain": ""},
+            ),
+        ):
+            res = edit_website(website_id=1, name="Farm")
+        self.assertIn("option_header_brand_name", res["note"])
+
 
 if __name__ == "__main__":
     unittest.main()

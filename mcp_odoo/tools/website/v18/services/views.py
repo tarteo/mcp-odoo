@@ -82,10 +82,27 @@ def page_record(
         specific = [rec for rec in records if rpc.m2o_id(rec.get("website_id")) is not None]
         if len(distinct_websites) == 1 and len(specific) == 1:
             return specific[0]
+        matching = [(rec["id"], rpc.m2o_id(rec.get("website_id"))) for rec in records]
         raise ValueError(
-            f"multiple pages use {normalized!r}; provide website_id or page_id"
+            f"multiple pages use {normalized!r}; provide website_id or page_id "
+            f"(matching (page_id, website_id): {matching})"
         )
     return records[0]
+
+
+def refresh_cow_page(
+    page: dict | None,
+    website_id: int,
+    page_url: str,
+    database: str | None,
+) -> dict | None:
+    """Re-resolve website.page after ir.ui.view.save in case Copy-on-Write forked a shared page."""
+    if page is None or "website_id" not in page or rpc.m2o_id(page.get("website_id")) is not None:
+        return page
+    try:
+        return page_record(None, page_url, website_id, database)
+    except ValueError:
+        return page
 
 
 def editor_target(

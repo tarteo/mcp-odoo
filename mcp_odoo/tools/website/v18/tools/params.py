@@ -70,6 +70,15 @@ LinkClassesParam = Annotated[
     dict[str, str] | None,
     Field(description="Link field IDs and allowlisted Odoo/Bootstrap button or link utility classes."),
 ]
+IconsParam = Annotated[
+    dict[str, str] | None,
+    Field(
+        description=(
+            "Standalone icon field IDs from list_page_snippets (icon_N) and replacement "
+            "FontAwesome/Odoo glyph classes such as 'fa-leaf' or 'oi-chevron-up'."
+        )
+    ),
+]
 ImagesParam = Annotated[
     dict[str, str] | None,
     Field(description="Semantic image field IDs and HTTP(S) or relative Odoo image URLs."),

@@ -10,6 +10,7 @@ from ..api import (
     edit_snippet_elements,
     set_device_visibility,
     set_link_classes,
+    set_snippet_icons,
     set_snippet_spacing,
     set_text_alignment,
     set_text_styles,
@@ -28,6 +29,7 @@ def apply_element_mutations(
     link_classes: dict[str, str] | None = None,
     images: dict[str, str] | None = None,
     background_images: dict[str, str] | None = None,
+    icons: dict[str, str] | None = None,
     duplicate_items: list[str] | None = None,
     remove_items: list[str] | None = None,
     device_visibility: str | None = None,
@@ -47,6 +49,7 @@ def apply_element_mutations(
     applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
     applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
     applied_lc = set_link_classes(target_el, link_classes) if link_classes is not None else None
+    applied_icons = set_snippet_icons(target_el, icons) if icons is not None else None
     result = edit_snippet_elements(
         target_el,
         texts,
@@ -70,4 +73,6 @@ def apply_element_mutations(
         result["text_tags"] = applied_tags
     if applied_lc is not None:
         result["link_classes"] = applied_lc
+    if applied_icons is not None:
+        result["icons"] = applied_icons
     return result

@@ -136,6 +136,8 @@ def apply_customize_options(
                 catalog_doc, target_el, options, render_template_fn=render_fn
             )
             save_target()
+            if snippet != "o_footer" and not snippet.startswith("o_mega_menu_"):
+                page = views.refresh_cow_page(page, website, url, database)
     return {
         "website_id": website,
         "page_id": page and page["id"],

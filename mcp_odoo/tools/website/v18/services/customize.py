@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 from collections.abc import Callable
 from typing import Any
@@ -13,6 +14,7 @@ from ..api import (
     match_option_elements,
     parse_view_arch,
 )
+from . import catalog as catalog_service
 from . import regions, rpc, views
 
 USER_VALUES_SCSS = "/website/static/src/scss/options/user_values.scss"
@@ -60,7 +62,10 @@ def find_customize_definition(definitions: list[dict], option_id: str) -> dict:
         ]
         definition = matches[0] if len(matches) == 1 else None
     if definition is None:
-        raise ValueError(f"unknown customize option {option_id!r}")
+        all_ids = [item["id"] for item in definitions]
+        close = difflib.get_close_matches(option_id, all_ids, n=5, cutoff=0.3)
+        hint = f"; did you mean {close}?" if close else f"; available options: {all_ids[:15]}"
+        raise ValueError(f"unknown customize option {option_id!r}{hint}")
     return definition
 
 
@@ -324,6 +329,8 @@ def apply_global_customize_options(
 
     for is_view, enable, disable, reset in customize_data:
         apply_customize_data(is_view, enable, disable, reset, website_id, database)
+    if customize_data:
+        catalog_service.clear_catalog_cache(website_id)
     merged_scss_values = {**default_scss_values, **scss_values}
     grouped: dict[str, dict[str, str]] = {}
     for (url, key), value in merged_scss_values.items():

@@ -11,9 +11,11 @@ from lxml import etree
 from mcp_odoo.website_html import ALLOWED_LINK_CLASSES, filter_classes, parse_inline_html
 
 from .inspect import (
+    FA_MODIFIER_CLASSES,
     background_image_map,
     find_repeatable_item,
     find_snippet,
+    icon_element_map,
     image_element_map,
     link_element_map,
     repeatable_item_map,
@@ -370,4 +372,44 @@ def set_link_classes(
         else:
             el.attrib.pop("class", None)
         applied[field_id] = " ".join(combined)
+    return applied
+
+
+_ICON_GLYPH_RE = re.compile(r"^(?:fa|oi)-[a-z0-9-]+$")
+
+
+def set_snippet_icons(
+    snippet: etree._Element,
+    icons: dict[str, str],
+) -> dict[str, str]:
+    """Replace standalone FontAwesome/Odoo icon glyph classes on icon_N elements while keeping styling classes."""
+    if not icons:
+        raise WebsiteError("icons must not be empty")
+    icon_elements = icon_element_map(snippet)
+    unknown = set(icons) - set(icon_elements)
+    if unknown:
+        raise WebsiteError(f"unknown icon field(s): {sorted(unknown)}")
+    applied: dict[str, str] = {}
+    for field_id, raw_glyph in icons.items():
+        glyph = str(raw_glyph).strip()
+        if not _ICON_GLYPH_RE.fullmatch(glyph) or glyph in FA_MODIFIER_CLASSES:
+            raise WebsiteError(
+                f"invalid icon glyph {raw_glyph!r}; expected a FontAwesome or Odoo icon class such as 'fa-leaf' or 'oi-chevron-up'"
+            )
+        el = icon_elements[field_id]
+        tokens = str(el.get("class") or "").split()
+        prefix = "fa" if glyph.startswith("fa-") else "oi"
+        other_prefix = "oi" if prefix == "fa" else "fa"
+        kept = [
+            tok
+            for tok in tokens
+            if tok != other_prefix
+            and not (tok.startswith("fa-") and tok not in FA_MODIFIER_CLASSES)
+            and not tok.startswith("oi-")
+        ]
+        if prefix not in kept:
+            kept.insert(0, prefix)
+        kept.append(glyph)
+        el.set("class", " ".join(dict.fromkeys(kept)))
+        applied[field_id] = glyph
     return applied

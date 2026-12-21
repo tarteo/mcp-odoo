@@ -79,6 +79,71 @@ def repeatable_elements(snippet: etree._Element) -> list[tuple[etree._Element, s
     return items
 
 
+SEMANTIC_TEXT_SPAN_CLASSES = frozenset(
+    {"s_pricelist_boxed_item_price", "s_pricelist_boxed_item_name", "s_number"}
+)
+FA_MODIFIER_CLASSES = frozenset(
+    {
+        "fa-fw",
+        "fa-lg",
+        "fa-1x",
+        "fa-2x",
+        "fa-3x",
+        "fa-4x",
+        "fa-5x",
+        "fa-spin",
+        "fa-pulse",
+        "fa-border",
+        "fa-pull-left",
+        "fa-pull-right",
+        "fa-ul",
+        "fa-li",
+        "fa-stack",
+        "fa-stack-1x",
+        "fa-stack-2x",
+        "fa-inverse",
+        "fa-rotate-90",
+        "fa-rotate-180",
+        "fa-rotate-270",
+        "fa-flip-horizontal",
+        "fa-flip-vertical",
+    }
+)
+
+
+def is_standalone_icon(node: etree._Element, snippet: etree._Element) -> bool:
+    if not isinstance(node.tag, str) or is_hidden(node):
+        return False
+    if node.tag.casefold() not in {"i", "span"}:
+        return False
+    cls = element_classes(node)
+    if "fa" not in cls and "oi" not in cls:
+        return False
+    cur = node.getparent()
+    while cur is not None:
+        if isinstance(cur.tag, str) and cur.tag.casefold() in (TEXT_TAGS - {"blockquote"}):
+            return False
+        if cur is snippet:
+            break
+        cur = cur.getparent()
+    return True
+
+
+def icon_glyph_class(element: etree._Element) -> str:
+    tokens = str(element.get("class") or "").split()
+    for token in tokens:
+        if token.startswith("fa-") and token not in FA_MODIFIER_CLASSES:
+            return token
+        if token.startswith("oi-"):
+            return token
+    return ""
+
+
+def icon_element_map(snippet: etree._Element) -> dict[str, etree._Element]:
+    icons = [node for node in snippet.iter() if is_standalone_icon(node, snippet)]
+    return {f"icon_{idx}": el for idx, el in enumerate(icons)}
+
+
 def is_text_node(node: etree._Element) -> bool:
     if not isinstance(node.tag, str) or is_hidden(node):
         return False
@@ -86,14 +151,6 @@ def is_text_node(node: etree._Element) -> bool:
     if tag in TEXT_TAGS:
         return True
     if tag == "span":
-        parent = node.getparent()
-        parent_tag = (
-            parent.tag.casefold()
-            if parent is not None and isinstance(parent.tag, str)
-            else ""
-        )
-        if parent_tag in TEXT_TAGS:
-            return False
         cls = element_classes(node)
         if (
             "fa" in cls
@@ -102,6 +159,23 @@ def is_text_node(node: etree._Element) -> bool:
             or any(t.startswith(("fa-", "oi-", "carousel-")) for t in cls)
         ):
             return False
+        parent = node.getparent()
+        parent_tag = (
+            parent.tag.casefold()
+            if parent is not None and isinstance(parent.tag, str)
+            else ""
+        )
+        if parent_tag in TEXT_TAGS and not (cls & SEMANTIC_TEXT_SPAN_CLASSES):
+            # Allow semantic value spans nested inside wrapper spans inside <p> as well
+            return False
+        # Check ancestors up to root: if inside TEXT_TAGS, only allow explicit semantic spans
+        anc = parent
+        while anc is not None and isinstance(anc.tag, str):
+            if anc.tag.casefold() in TEXT_TAGS:
+                return bool(cls & SEMANTIC_TEXT_SPAN_CLASSES) and bool(
+                    serialize_inner_html(node).strip()
+                )
+            anc = anc.getparent()
         return bool(serialize_inner_html(node).strip())
     return False
 
@@ -236,6 +310,7 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
 
         text_fields: list[dict[str, Any]] = []
         text_nodes = [node for node in snippet.iter() if is_text_node(node)]
+        text_node_ids = {id(node) for node in text_nodes}
         for field_index, element in enumerate(text_nodes):
             value = serialize_inner_html(element)
             if not value.strip():
@@ -246,6 +321,11 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
                 "tag": element.tag.casefold(),
                 "value": value,
             }
+            if any(
+                (id(desc) in text_node_ids or (isinstance(desc.tag, str) and desc.tag.casefold() == "img"))
+                for desc in element.iterdescendants()
+            ):
+                entry["composite"] = True
             align = extract_text_align(element)
             if align is not None:
                 entry["align"] = align
@@ -303,6 +383,25 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
                 }
             )
 
+        icons = []
+        for dom_index, icon_el in enumerate(
+            [node for node in snippet.iter() if is_standalone_icon(node, snippet)]
+        ):
+            icon_entry: dict[str, Any] = {
+                "id": f"icon_{len(icons)}",
+                "dom_index": dom_index,
+                "tag": icon_el.tag.casefold(),
+                "value": icon_glyph_class(icon_el),
+                "classes": icon_el.get("class") or "",
+            }
+            item_id = enclosing_owner_id(icon_el, item_id_by_node, snippet)
+            if item_id is not None:
+                icon_entry["item_id"] = item_id
+            col_id = enclosing_owner_id(icon_el, col_id_by_node, snippet)
+            if col_id is not None:
+                icon_entry["col_id"] = col_id
+            icons.append(icon_entry)
+
         repeatable: list[dict[str, Any]] = []
         for index, (el, name) in enumerate(repeatable_pairs):
             rep_entry: dict[str, Any] = {
@@ -342,6 +441,7 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
                 "links": links,
                 "images": images,
                 "background_images": background_images,
+                "icons": icons,
                 "repeatable_items": repeatable,
                 "columns": columns,
             }

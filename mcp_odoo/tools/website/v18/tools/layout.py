@@ -9,12 +9,14 @@ from pydantic import Field
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
-from ..api import edit_snippet_elements, set_link_classes
+from ..api import edit_snippet_elements, set_link_classes, set_snippet_spacing
+from ..api.xml import SPACING_CLASS_PATTERNS, element_classes, set_classes
 from ..services import catalog, customize, mutations, regions, rpc, views
 from .params import (
     BackgroundImagesParam,
     DeviceVisibilityParam,
     DuplicateItemsParam,
+    IconsParam,
     ImagesParam,
     ItemParam,
     LinkClassesParam,
@@ -184,6 +186,7 @@ def edit_footer(
     link_classes: LinkClassesParam = None,
     images: ImagesParam = None,
     background_images: BackgroundImagesParam = None,
+    icons: IconsParam = None,
     duplicate_items: DuplicateItemsParam = None,
     remove_items: RemoveItemsParam = None,
     device_visibility: DeviceVisibilityParam = None,
@@ -304,6 +307,7 @@ def edit_footer(
             link_classes=link_classes,
             images=images,
             background_images=background_images,
+            icons=icons,
             duplicate_items=duplicate_items,
             remove_items=remove_items,
             device_visibility=device_visibility,
@@ -329,6 +333,7 @@ def edit_mega_menu(
     link_classes: LinkClassesParam = None,
     images: ImagesParam = None,
     background_images: BackgroundImagesParam = None,
+    icons: IconsParam = None,
     duplicate_items: DuplicateItemsParam = None,
     remove_items: RemoveItemsParam = None,
     device_visibility: DeviceVisibilityParam = None,
@@ -347,6 +352,14 @@ def edit_mega_menu(
         target_el, save_mega_menu = regions.open_editable_target(
             f"o_mega_menu_{menu_id}", 0, item, None, website, database
         )
+        section_child = (
+            next(
+                (c for c in target_el if isinstance(c.tag, str) and c.tag.casefold() == "section"),
+                None,
+            )
+            if item is None
+            else None
+        )
         result = mutations.apply_element_mutations(
             catalog_doc,
             target_el,
@@ -357,14 +370,30 @@ def edit_mega_menu(
             link_classes=link_classes,
             images=images,
             background_images=background_images,
+            icons=icons,
             duplicate_items=duplicate_items,
             remove_items=remove_items,
             device_visibility=device_visibility,
-            spacing=spacing,
+            spacing=None if (item is None and spacing is not None and section_child is not None) else spacing,
             text_align=text_align,
             text_styles=text_styles,
             text_tags=text_tags,
         )
+        if item is None and spacing is not None:
+            # Re-resolve <section> after options (e.g. mega_menu_template_opt may replace it)
+            post_section = next(
+                (c for c in target_el if isinstance(c.tag, str) and c.tag.casefold() == "section"),
+                None,
+            )
+            if post_section is not None:
+                # Never leave pt*/pb* on the transparent .o_mega_menu wrapper
+                stray = [
+                    tok
+                    for tok in element_classes(target_el)
+                    if any(pattern.match(tok) for pattern in SPACING_CLASS_PATTERNS.values())
+                ]
+                set_classes(target_el, stray, False)
+                result["spacing"] = set_snippet_spacing(post_section, spacing)
         save_mega_menu()
         result.update({"menu_id": menu_id, "saved": True})
     return {"website_id": website, "page_url": url, **result}
