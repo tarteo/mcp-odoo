@@ -15,3 +15,9 @@
 - Keep Odoo credentials out of version control.
 - Whenever the specification changes, update the README.md accordingly.
 - Use the Odoo source in `odoo/18.0`, `odoo/17.0`, `odoo/16.0` for reference when implementing features or debugging issues.
+
+## Website MCP Tools
+
+- When making changes to the Website MCP Tools, never write code that is specific for a single snippet.
+- Ensure that all changes are reusable and maintainable across different snippets and modules.
+- Avoid hardcoding values that are specific to a single snippet or module; use configuration or context where possible.
