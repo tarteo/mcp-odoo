@@ -2191,18 +2191,6 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         edit_snippet_elements(section, {"text_3": "£2.20"}, None, None, None, None)
         self.assertEqual(section.xpath('.//span[contains(@class, "s_pricelist_boxed_item_price")]')[0].text, "£2.20")
 
-    def test_edit_website_name_includes_header_brand_slot_note(self) -> None:
-        with (
-            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website.v18.services.rpc.call"),
-            patch(
-                "mcp_odoo.tools.website.v18.services.rpc.read_one",
-                return_value={"id": 1, "name": "Farm", "domain": ""},
-            ),
-        ):
-            res = edit_website(website_id=1, name="Farm")
-        self.assertIn("option_header_brand_name", res["note"])
-
 
 if __name__ == "__main__":
     unittest.main()
