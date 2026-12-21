@@ -81,6 +81,7 @@ def repeatable_elements(snippet: etree._Element) -> list[tuple[etree._Element, s
 
 INLINE_TEXT_TAGS = frozenset(
     {
+        "span",
         "b",
         "strong",
         "i",
@@ -101,6 +102,7 @@ INLINE_TEXT_TAGS = frozenset(
         "label",
     }
 )
+STANDALONE_INLINE_TEXT_TAGS = INLINE_TEXT_TAGS - {"i"}
 FA_MODIFIER_CLASSES = frozenset(
     {
         "fa-fw",
@@ -191,7 +193,7 @@ def is_text_node(node: etree._Element) -> bool:
     tag = node.tag.casefold()
     if tag in TEXT_TAGS:
         return True
-    if tag == "span":
+    if tag in STANDALONE_INLINE_TEXT_TAGS:
         cls = element_classes(node)
         if (
             "fa" in cls
@@ -207,13 +209,13 @@ def is_text_node(node: etree._Element) -> bool:
             anc_tag = anc.tag.casefold()
             if anc_tag in TEXT_TAGS:
                 return _is_span_layout_wrapper(anc)
-            if anc_tag == "span":
+            if anc_tag in {"span", "label"}:
                 if not _is_span_layout_wrapper(anc):
                     return False
             elif anc_tag in INLINE_TEXT_TAGS:
                 return False
             else:
-                return True
+                return not _has_direct_text(anc)
             anc = anc.getparent()
         return True
     return False

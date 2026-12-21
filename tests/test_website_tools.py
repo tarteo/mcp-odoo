@@ -2317,6 +2317,37 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(section.xpath('.//span[contains(@class, "custom_item_price")]')[0].text, "$4.50")
         self.assertEqual(section.xpath('.//span[contains(@class, "h5-fs")]')[0].text, "Happy clients")
 
+    def test_standalone_inline_text_tags_in_structural_containers(self) -> None:
+        page = parse_view_arch(
+            '<t><div id="wrap">'
+            '<section data-snippet="s_comparisons">'
+            '<div class="my-2"><strong class="h2-fs">$ 15.00</strong><small class="text-muted">/ month</small></div>'
+            '<div class="card-footer"><small class="text-center">Instant setup</small></div>'
+            '<div class="row"><label><span class="label_text">Your Name</span><span class="mark"> *</span></label></div>'
+            '<div class="prose">Click on <b>"Edit"</b> to replace</div>'
+            '</section>'
+            '</div></t>'
+        )
+        desc = snippet_descriptions(page)[0]
+        values = [field["value"] for field in desc["text_fields"]]
+        self.assertEqual(
+            values,
+            ["$ 15.00", "/ month", "Instant setup", "Your Name", " *"],
+        )
+
+        section = page.xpath(".//section")[0]
+        edit_snippet_elements(
+            section,
+            {"text_0": "$ 29.00", "text_1": "/ year", "text_3": "Full Name"},
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(section.xpath('.//strong[contains(@class, "h2-fs")]')[0].text, "$ 29.00")
+        self.assertEqual(section.xpath('.//small[contains(@class, "text-muted")]')[0].text, "/ year")
+        self.assertEqual(section.xpath('.//span[contains(@class, "label_text")]')[0].text, "Full Name")
+
     def test_mega_menu_root_option_ids_isolated_from_descendants_and_template_swap(self) -> None:
         catalog = parse_view_arch(
             '<root><div id="snippet_options">'
