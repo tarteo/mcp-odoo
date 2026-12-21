@@ -35,11 +35,15 @@ def _resolve_dynamic_slot(
     slot_key: str | None,
     website: int,
     database: str | None,
-    page_url: str,
-) -> context.DynamicStructuralSlot:
+    page_url: str = "/",
+) -> context.StructuralSlot:
+    if slot_key is not None:
+        selected = context._find_structural_slot_by_key(region, slot_key, website, database)
+        if selected is not None:
+            return selected
     slots = {
         slot.key: slot
-        for slot in context._discover_structural_slots(region, website, database, page_url=page_url)
+        for slot in context._discover_structural_slots(region, website, database)
     }
     if not slots:
         raise ValueError(f"no editable {region} slots were discovered on website {website}")
@@ -49,14 +53,11 @@ def _resolve_dynamic_slot(
         raise ValueError(
             f"slot is required when editing {region} content; choose one of {sorted(slots)}"
         )
-    selected = slots.get(slot_key)
-    if selected is None:
-        raise ValueError(f"unknown {region} slot {slot_key!r}; choose one of {sorted(slots)}")
-    return selected
+    raise ValueError(f"unknown {region} slot {slot_key!r}; choose one of {sorted(slots)}")
 
 
 def _edit_dynamic_slot(
-    slot: context.DynamicStructuralSlot,
+    slot: context.StructuralSlot,
     website: int,
     database: str | None,
     *,
@@ -100,7 +101,7 @@ def edit_header(
     remove_items: RemoveItemsParam = None,
     database: Database = None,
 ) -> dict:
-    """Edit Odoo 18 website header options and dynamically discovered header slots through protected APIs."""
+    """Edit Odoo 18 website header options and structural header slots through protected APIs."""
     has_slot_edits = any((texts, links, link_classes, duplicate_items, remove_items))
     if not options and not has_slot_edits:
         raise ValueError("provide options, texts, links, link_classes, duplicate_items, and/or remove_items")
@@ -189,7 +190,7 @@ def edit_footer(
     text_tags: TextTagsParam = None,
     database: Database = None,
 ) -> dict:
-    """Edit Odoo 18 website footer options, dynamically discovered footer slots, or footer blocks."""
+    """Edit Odoo 18 website footer options, structural footer slots, or footer blocks."""
     if occurrence is not None and slot is not None:
         raise ValueError("provide either occurrence or slot, not both")
     has_block_edits = any(

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from lxml import html as lxml_html
 from pydantic import Field
 
-from mcp_odoo.tools.runtime import call, call_public, config, fetch_page_html
+from mcp_odoo.tools.runtime import call, call_public, config
 
 from ..api import (
     WebsiteError,
@@ -30,7 +30,6 @@ from ..api import (
 _cfg = config
 _call = call
 _call_public = call_public
-_fetch_page_html = fetch_page_html
 _EDITOR_LOCKS: dict[tuple[int, str], threading.Lock] = {}
 _EDITOR_LOCKS_GUARD = threading.Lock()
 
@@ -177,21 +176,61 @@ def _find_website_view_by_key(key: str, website_id: int, database: str | None) -
     return specific or records[0]
 
 
+def _filter_active_website_views(records: list[dict], website_id: int) -> list[dict]:
+    """Deduplicate ir.ui.view records by key (preferring website_id) and keep active ones."""
+    specific_by_key: dict[str, dict] = {}
+    generic_by_key: dict[str, dict] = {}
+    ordered_keys: list[str] = []
+    for rec in records:
+        rec_key = str(rec.get("key") or f"__id_{rec['id']}")
+        rec_website_id = _m2o_id(rec.get("website_id"))
+        if rec_website_id not in (None, website_id):
+            continue
+        if rec_key not in ordered_keys:
+            ordered_keys.append(rec_key)
+        if rec_website_id == website_id:
+            specific_by_key.setdefault(rec_key, rec)
+        else:
+            generic_by_key.setdefault(rec_key, rec)
+    resolved: list[dict] = []
+    for key in ordered_keys:
+        selected = specific_by_key.get(key) or generic_by_key[key]
+        if selected.get("active", True):
+            resolved.append(selected)
+    return resolved
+
+
+def _search_active_views_by_keys(
+    keys: list[str] | tuple[str, ...],
+    website_id: int,
+    database: str | None,
+    *,
+    fields: list[str],
+) -> list[dict]:
+    if not keys:
+        return []
+    records = _call(
+        "ir.ui.view",
+        "search_read",
+        [[
+            ("key", "in", list(keys)),
+            "|",
+            ("website_id", "=", website_id),
+            ("website_id", "=", False),
+        ]],
+        {
+            "fields": fields,
+            "limit": max(20, len(keys) * 4),
+            "order": "website_id desc, id desc",
+            "context": {"active_test": False, "website_id": website_id},
+        },
+        database,
+    )
+    return _filter_active_website_views(records, website_id)
+
+
 def _active_footer_view(website_id: int, database: str | None) -> tuple[int, Any, Any]:
-    """Locate the active website footer view containing #footer."""
-    try:
-        footer_region = _rendered_region_element("footer", website_id, database)
-    except Exception:
-        footer_region = None
-    if footer_region is not None:
-        branded_footer = footer_region.xpath('.//div[@id="footer"][@data-oe-model="ir.ui.view"][@data-oe-id]')
-        if branded_footer and str(branded_footer[0].get("data-oe-id") or "").isdigit():
-            view_id = int(branded_footer[0].get("data-oe-id"))
-            view = _read_one("ir.ui.view", view_id, ["id", "arch"], database)
-            root = parse_view_arch(view["arch"])
-            matches = root.xpath('.//div[@id="footer"]')
-            if matches:
-                return int(view["id"]), root, matches[0]
+    """Locate the active website footer view containing #footer via ir.ui.view."""
     layout_views = _call(
         "ir.ui.view",
         "search_read",
@@ -200,36 +239,54 @@ def _active_footer_view(website_id: int, database: str | None) -> tuple[int, Any
         database,
     )
     layout_ids = [int(v["id"]) for v in layout_views]
-    domain: list[Any] = [
-        ("active", "=", True),
-        ("arch_db", "ilike", 'id="footer"'),
-        "|",
-        ("website_id", "=", website_id),
-        ("website_id", "=", False),
-    ]
+    records: list[dict] = []
     if layout_ids:
-        domain = [("inherit_id", "in", layout_ids), *domain]
-    records = _call(
-        "ir.ui.view",
-        "search_read",
-        [domain],
-        {
-            "fields": ["id", "key", "arch", "website_id"],
-            "limit": 20,
-            "order": "website_id desc, priority asc, id desc",
-        },
-        database,
-    )
+        raw_records = _call(
+            "ir.ui.view",
+            "search_read",
+            [[
+                ("inherit_id", "in", layout_ids),
+                ("arch_db", "ilike", 'id="footer"'),
+                "|",
+                ("website_id", "=", website_id),
+                ("website_id", "=", False),
+            ]],
+            {
+                "fields": ["id", "key", "arch", "website_id", "active"],
+                "limit": 20,
+                "order": "website_id desc, priority asc, id desc",
+                "context": {"active_test": False, "website_id": website_id},
+            },
+            database,
+        )
+        records = _filter_active_website_views(raw_records, website_id)
+    if not records:
+        raw_records = _call(
+            "ir.ui.view",
+            "search_read",
+            [[
+                ("type", "=", "qweb"),
+                ("inherit_id", "!=", False),
+                ("key", "not in", ["web.frontend_layout", "digest.digest_mail_main"]),
+                ("arch_db", "ilike", 'id="footer"'),
+                "|",
+                ("website_id", "=", website_id),
+                ("website_id", "=", False),
+            ]],
+            {
+                "fields": ["id", "key", "arch", "website_id", "active"],
+                "limit": 20,
+                "order": "website_id desc, priority asc, id desc",
+                "context": {"active_test": False, "website_id": website_id},
+            },
+            database,
+        )
+        records = _filter_active_website_views(raw_records, website_id)
     if not records:
         raise ValueError("no active website footer view containing #footer was found")
-    by_key: dict[str, dict] = {}
-    for rec in records:
-        rec_key = str(rec.get("key") or rec["id"])
-        if rec_key not in by_key or _m2o_id(rec.get("website_id")) == website_id:
-            by_key[rec_key] = rec
     selected = next(
-        (r for r in by_key.values() if _m2o_id(r.get("website_id")) == website_id),
-        next(iter(by_key.values())),
+        (r for r in records if _m2o_id(r.get("website_id")) == website_id),
+        records[0],
     )
     root = parse_view_arch(selected["arch"])
     matches = root.xpath('.//div[@id="footer"]')
@@ -248,14 +305,26 @@ def _footer_snippets(footer_el: Any) -> list[Any]:
     ]
 
 
+_REGION_SLOT_KEYS: dict[str, tuple[str, ...]] = {
+    "header": (
+        "website.header_call_to_action",
+        "website.header_text_element",
+        "website.header_social_links",
+        "website.option_header_brand_name",
+    ),
+    "footer": (
+        "website.footer_copyright_company_name",
+        "website.option_footer_scrolltop",
+    ),
+}
+
+_SLOT_WRAPPER_TAGS = frozenset({"data", "xpath", "t", "li"})
 _NON_EDITABLE_SLOT_TAGS = frozenset({"script", "link", "input", "textarea", "hr", "br", "owl-component"})
-_EXCLUDED_SLOT_ANCESTOR_CLASSES = frozenset({"o_not_editable", "js_usermenu", "js_language_selector", "o_header_mobile"})
-_EXCLUDED_SLOT_ANCESTOR_IDS = frozenset({"footer", "top_menu_collapse_mobile"})
 
 
 @dataclass(frozen=True)
-class DynamicStructuralSlot:
-    """Dynamically discovered editable structural slot from Odoo's rendered branded HTML."""
+class StructuralSlot:
+    """Editable header/footer view slot resolved from region view keys via RPC."""
 
     key: str
     region: str
@@ -266,32 +335,98 @@ class DynamicStructuralSlot:
     element: Any
 
 
-def _is_excluded_slot_node(element: Any) -> bool:
-    if not isinstance(element.tag, str) or element.tag.casefold() in _NON_EDITABLE_SLOT_TAGS:
-        return True
-    cur = element
-    while cur is not None:
-        if cur.get("data-oe-readonly") is not None:
-            return True
-        if cur.get("id") in _EXCLUDED_SLOT_ANCESTOR_IDS:
-            return True
-        if set(str(cur.get("class") or "").split()) & _EXCLUDED_SLOT_ANCESTOR_CLASSES:
-            return True
-        cur = cur.getparent()
-    return False
+def _extract_header_text_mode(arch: str) -> str | None:
+    root = parse_view_arch(arch)
+    for call_el in root.xpath(".//t[@t-call='website.placeholder_header_text_element']"):
+        for set_el in call_el.xpath("./t[@t-set='_txt_elt_content']"):
+            if set_el.get("t-valuef") is not None:
+                return set_el.get("t-valuef")
+            raw = (set_el.get("t-value") or "").strip()
+            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+                return raw[1:-1]
+            if raw:
+                return raw
+    return None
 
 
-def _rendered_region_element(
-    region: str,
-    website_id: int,
-    database: str | None,
-    page_url: str = "/",
-) -> Any | None:
-    """Fetch rendered branded HTML and return the <header> or <footer> element inside its document."""
-    rendered_html = _fetch_page_html(page_url, website_id=website_id, database=database)
-    doc = lxml_html.fromstring(rendered_html)
-    region_nodes = doc.xpath(f"//div[@id='wrapwrap']/{region}") or doc.xpath(f"//{region}")
-    return region_nodes[0] if region_nodes else None
+def _header_text_mode(website_id: int, database: str | None) -> str | None:
+    raw_headers = _call(
+        "ir.ui.view",
+        "search_read",
+        [[
+            ("type", "=", "qweb"),
+            ("inherit_id", "!=", False),
+            ("arch_db", "ilike", "placeholder_header_text_element"),
+            "|",
+            ("website_id", "=", website_id),
+            ("website_id", "=", False),
+        ]],
+        {
+            "fields": ["id", "key", "arch", "website_id", "active"],
+            "limit": 20,
+            "order": "website_id desc, id desc",
+            "context": {"active_test": False, "website_id": website_id},
+        },
+        database,
+    )
+    for rec in _filter_active_website_views(raw_headers, website_id):
+        arch = rec.get("arch")
+        if not arch:
+            continue
+        mode = _extract_header_text_mode(arch)
+        if mode:
+            return mode
+    return None
+
+
+def _first_editable_slot_element(node: Any, *, header_text_mode: str | None = None) -> Any | None:
+    if not isinstance(node.tag, str):
+        return None
+    tag = node.tag.casefold()
+    if tag in _NON_EDITABLE_SLOT_TAGS or node.get("data-oe-readonly") is not None:
+        return None
+    if tag not in _SLOT_WRAPPER_TAGS:
+        desc = snippet_descriptions_from_element(node)
+        return node if (desc["text_fields"] or desc["links"] or desc["images"]) else None
+
+    children = [c for c in node if isinstance(c.tag, str)]
+    t_branches = [
+        c
+        for c in children
+        if c.tag.casefold() == "t"
+        and (c.get("t-if") is not None or c.get("t-elif") is not None or c.get("t-else") is not None)
+    ]
+    if t_branches:
+        if header_text_mode:
+            for branch in t_branches:
+                cond = branch.get("t-if") or branch.get("t-elif") or ""
+                if f"'{header_text_mode}'" in cond or f'"{header_text_mode}"' in cond:
+                    found = _first_editable_slot_element(branch, header_text_mode=header_text_mode)
+                    if found is not None:
+                        return found
+        for branch in t_branches:
+            if branch.get("t-else") is not None:
+                found = _first_editable_slot_element(branch, header_text_mode=header_text_mode)
+                if found is not None:
+                    return found
+
+    for child in children:
+        found = _first_editable_slot_element(child, header_text_mode=header_text_mode)
+        if found is not None:
+            return found
+    return None
+
+
+def _slot_element_from_arch(
+    arch: str,
+    *,
+    header_text_mode: str | None = None,
+) -> tuple[Any, str] | None:
+    root = parse_view_arch(arch)
+    el = _first_editable_slot_element(root, header_text_mode=header_text_mode)
+    if el is None:
+        return None
+    return el, root.getroottree().getpath(el)
 
 
 def _nearest_branded_ancestor(element: Any) -> tuple[int, str] | None:
@@ -308,72 +443,124 @@ def _nearest_branded_ancestor(element: Any) -> tuple[int, str] | None:
     return None
 
 
+def _build_slot(
+    rec: dict,
+    region: str,
+    *,
+    header_text_mode: str | None = None,
+) -> StructuralSlot | None:
+    view_key = str(rec.get("key") or f"ir.ui.view.{rec['id']}")
+    arch = rec.get("arch")
+    if not arch:
+        return None
+    resolved = _slot_element_from_arch(arch, header_text_mode=header_text_mode)
+    if resolved is None:
+        return None
+    el, xpath = resolved
+    return StructuralSlot(
+        key=view_key,
+        region=region,
+        view_id=int(rec["id"]),
+        view_key=view_key,
+        name=str(rec.get("name") or view_key),
+        xpath=xpath,
+        element=el,
+    )
+
+
 def _discover_structural_slots(
     region: str,
     website_id: int,
     database: str | None,
-    page_url: str = "/",
-) -> list[DynamicStructuralSlot]:
-    """Discover active editable header/footer view slots dynamically from rendered branded HTML."""
-    region_root = _rendered_region_element(region, website_id, database, page_url=page_url)
-    if region_root is None:
+) -> list[StructuralSlot]:
+    """Resolve active editable header/footer slots from region view keys via RPC."""
+    slot_keys = _REGION_SLOT_KEYS.get(region, ())
+    if not slot_keys:
         return []
+    query_keys = list(slot_keys)
+    if region == "footer":
+        query_keys.append("website.footer_no_copyright")
 
-    candidates: list[tuple[int, str, Any]] = []
-    seen: set[tuple[int, str]] = set()
-    for el in region_root.xpath(".//*[@data-oe-model='ir.ui.view'][@data-oe-id][@data-oe-xpath]"):
-        if _is_excluded_slot_node(el):
-            continue
-        if el.xpath(".//*[@data-oe-model='ir.ui.view']"):
-            continue
-        raw_id = str(el.get("data-oe-id") or "").strip()
-        xpath = str(el.get("data-oe-xpath") or "").strip()
-        if not raw_id.isdigit() or not xpath:
-            continue
-        pair = (int(raw_id), xpath)
-        if pair in seen:
-            continue
-        desc = snippet_descriptions_from_element(el)
-        if not (desc["text_fields"] or desc["links"] or desc["images"]):
-            continue
-        seen.add(pair)
-        candidates.append((pair[0], xpath, el))
-
-    if not candidates:
-        return []
-    view_ids = sorted({vid for vid, _, _ in candidates})
-    view_rows = _call(
-        "ir.ui.view",
-        "read",
-        [view_ids],
-        {"fields": ["id", "key", "name"]},
+    active_views = _search_active_views_by_keys(
+        query_keys,
+        website_id,
         database,
+        fields=["id", "key", "name", "arch", "website_id", "active"],
     )
-    view_meta = {int(row["id"]): row for row in view_rows}
-    used_keys: dict[str, int] = {}
-    slots: list[DynamicStructuralSlot] = []
-    for view_id, xpath, el in candidates:
-        meta = view_meta.get(view_id, {})
-        view_key = str(meta.get("key") or f"ir.ui.view.{view_id}")
-        count = used_keys.get(view_key, 0)
-        used_keys[view_key] = count + 1
-        slot_key = f"{view_key}#{count}" if count else view_key
-        slots.append(
-            DynamicStructuralSlot(
-                key=slot_key,
-                region=region,
-                view_id=view_id,
-                view_key=view_key,
-                name=str(meta.get("name") or view_key),
-                xpath=xpath,
-                element=el,
-            )
-        )
+    by_key = {str(rec.get("key")): rec for rec in active_views if rec.get("key")}
+
+    header_text_mode: str | None = None
+    if region == "header" and "website.header_text_element" in by_key:
+        header_text_mode = _header_text_mode(website_id, database)
+
+    hide_copyright = region == "footer" and "website.footer_no_copyright" in by_key
+    slots: list[StructuralSlot] = []
+    for key in slot_keys:
+        if hide_copyright and key == "website.footer_copyright_company_name":
+            continue
+        rec = by_key.get(key)
+        if rec is None:
+            continue
+        slot = _build_slot(rec, region, header_text_mode=header_text_mode)
+        if slot is not None:
+            slots.append(slot)
     return slots
 
 
-def _load_slot_arch_element(slot: DynamicStructuralSlot, database: str | None) -> Any:
-    """Reload the clean unbranded element from ir.ui.view.arch using the discovered xpath."""
+def _find_structural_slot_by_key(
+    region: str,
+    slot_key: str,
+    website_id: int,
+    database: str | None,
+) -> StructuralSlot | None:
+    for slot in _discover_structural_slots(region, website_id, database):
+        if slot.key == slot_key:
+            return slot
+    if slot_key in _REGION_SLOT_KEYS.get(region, ()):
+        return None
+    active_views = _search_active_views_by_keys(
+        [slot_key],
+        website_id,
+        database,
+        fields=["id", "key", "name", "arch", "website_id", "active"],
+    )
+    if not active_views:
+        return None
+    return _build_slot(active_views[0], region)
+
+
+def _synthetic_region_element(
+    region: str,
+    website_id: int,
+    database: str | None,
+) -> Any | None:
+    """Build a synthetic <header> or <footer> region from active ir.ui.view records via RPC."""
+    shell = parse_view_arch(f"<root><div id='wrapwrap'><{region}/></div></root>")
+    region_root = shell.xpath(f".//{region}")[0]
+    if region == "footer":
+        try:
+            footer_view_id, footer_root, footer_el = _active_footer_view(website_id, database)
+        except ValueError:
+            footer_el = None
+        if footer_el is not None:
+            cloned_footer = copy.deepcopy(footer_el)
+            cloned_footer.set("data-oe-model", "ir.ui.view")
+            cloned_footer.set("data-oe-id", str(footer_view_id))
+            cloned_footer.set("data-oe-xpath", footer_root.getroottree().getpath(footer_el))
+            region_root.append(cloned_footer)
+
+    for slot in _discover_structural_slots(region, website_id, database):
+        cloned = copy.deepcopy(slot.element)
+        cloned.set("data-oe-model", "ir.ui.view")
+        cloned.set("data-oe-id", str(slot.view_id))
+        cloned.set("data-oe-xpath", slot.xpath)
+        region_root.append(cloned)
+
+    return region_root if len(region_root) > 0 else None
+
+
+def _load_slot_arch_element(slot: StructuralSlot, database: str | None) -> Any:
+    """Reload the clean unbranded element from ir.ui.view.arch using the resolved xpath."""
     view = _read_one("ir.ui.view", slot.view_id, ["arch"], database)
     root = parse_view_arch(view["arch"])
     matches = root.xpath(slot.xpath)

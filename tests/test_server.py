@@ -573,24 +573,6 @@ class ServerTests(unittest.TestCase):
             OdooClient(sid_instance).call("res.partner", "search", [[]], {})
         self.assertEqual(ctor.call_args.kwargs["session_id"], "sess_xyz")
 
-    def test_fetch_page_html_requires_authenticated_web_session(self) -> None:
-        api_instance = self.config(version="18.0").instance
-        jsonrpc_client = MagicMock()
-        jsonrpc_client.web = MagicMock()  # odooly sets .web even on /jsonrpc HTTP clients
-        jsonrpc_client._session_uid = None
-        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=jsonrpc_client):
-            with self.assertRaisesRegex(OdooError, "Webclient \\(/web\\) session"):
-                OdooClient(api_instance).fetch_page_html("/", website_id=1)
-
-        clear_client_cache()
-        web_client = MagicMock()
-        web_client.web = MagicMock()
-        web_client._session_uid = 2
-        web_client._http.request.return_value = b"<html><body>ok</body></html>"
-        with patch("mcp_odoo.odoo_client._HeadlessOdoolyClient", return_value=web_client):
-            html = OdooClient(api_instance).fetch_page_html("/about", website_id=1)
-        self.assertEqual(html, "<html><body>ok</body></html>")
-
 
 if __name__ == "__main__":
     unittest.main()

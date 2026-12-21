@@ -81,7 +81,7 @@ def _describe_structural_slots(
     start_index: int = 0,
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
-    for slot in context._discover_structural_slots(region, website, database, page_url=page_url):
+    for slot in context._discover_structural_slots(region, website, database):
         desc = snippet_descriptions_from_element(slot.element)
         desc["key"] = slot.key
         desc["name"] = slot.name

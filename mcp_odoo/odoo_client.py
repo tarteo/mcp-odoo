@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import threading
 from typing import Any
-from urllib.parse import quote, urljoin
 
 import odooly
 from odooly.exceptions import Error as OdoolyError, ServerError as OdoolyServerError
@@ -244,40 +243,3 @@ class OdooClient:
                     raise OdooError(f"missing positional parameter {name!r} for {model}.{method}")
                 args.append(parameters.pop(name))
         return self._execute_with_retry(resolved_db, client, model, method, args, parameters)
-
-    def fetch_page_html(
-        self,
-        path: str = "/",
-        website_id: int | None = None,
-        database: str | None = None,
-    ) -> str:
-        """Fetch rendered website HTML through the authenticated odooly Webclient session.
-
-        Why this exists: Odoo's ir.ui.view.render_public_asset rejects private
-        views such as website.layout, and header/footer slots are composed
-        dynamically via QWeb <t t-call> and <t t-if> (e.g. is_view_active).
-        Fetching the live page over the /web session lets Odoo evaluate the
-        full layout and emit data-oe-model / data-oe-id / data-oe-xpath editor
-        branding without reimplementing a QWeb evaluator in Python.
-
-        An authenticated /web session (password or session_id) is required
-        because Odoo API keys only authenticate stateless RPC (/jsonrpc or
-        /json/2) and do not issue a /web session_id cookie for frontend GETs.
-        """
-        resolved_db = _resolve_database(self.instance, database)
-        client = self._get_client(resolved_db)
-        if not getattr(client, "web", None) or not getattr(client, "_session_uid", None):
-            raise OdooError("fetching rendered website HTML requires an odooly Webclient (/web) session")
-        normalized = "/" + str(path or "/").lstrip("/")
-        if website_id is not None:
-            target_path = f"/website/force/{int(website_id)}?path={quote(normalized, safe='/')}"
-        else:
-            target_path = normalized
-        url = urljoin(f"{self.instance.url}/", target_path.lstrip("/"))
-        try:
-            body = client._http.request(url, method="GET")
-        except (OdoolyError, OdoolyServerError, OSError, RuntimeError) as exc:
-            raise OdooError(f"Odoo page fetch failed for {normalized!r}: {_format_server_error(exc)}") from exc
-        if isinstance(body, bytes):
-            return body.decode("utf-8", errors="replace")
-        return str(body)

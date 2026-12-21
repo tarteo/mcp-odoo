@@ -389,9 +389,9 @@ def _apply_region_customize_options(
     if not local_opts:
         return applied
 
-    live_region = context._rendered_region_element(region, website, database, page_url=page_url)
+    live_region = context._synthetic_region_element(region, website, database)
     if live_region is None:
-        raise ValueError(f"rendered <{region}> region was not found")
+        raise ValueError(f"active <{region}> region was not found")
     local_defs = _live_region_local_options(catalog, live_region, set())
     for opt_id, opt_val in local_opts.items():
         definition = _find_customize_definition(local_defs, opt_id)
@@ -462,7 +462,7 @@ def list_customize_options(
         if region is not None:
             options = [opt for opt in options if region in str(opt.get("selector", ""))]
             try:
-                live_region = context._rendered_region_element(region, website, database, page_url=url)
+                live_region = context._synthetic_region_element(region, website, database)
             except Exception:
                 live_region = None
             if live_region is not None:

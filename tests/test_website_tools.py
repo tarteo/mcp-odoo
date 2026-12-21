@@ -1543,62 +1543,50 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
 
     def test_header_cta_and_footer_copyright_edits_use_ir_ui_view_save(self) -> None:
-        rendered_page = (
-            '<html><body><div id="wrapwrap">'
-            '<header>'
-            '<nav class="navbar">'
-            '<div class="oe_structure oe_structure_solo" data-oe-model="ir.ui.view" data-oe-id="77" data-oe-xpath="/data/xpath/li/div[1]">'
-            '<section class="s_text_block"><div class="container"><a href="/contactus" class="oe_unremovable btn btn-primary btn_cta">Contact Us</a></div></section>'
-            '</div>'
-            '<div class="s_text_block" data-oe-model="ir.ui.view" data-oe-id="78" data-oe-xpath="/data/xpath/li/t[2]/div[1]">'
-            '<a href="tel:+1" class="nav-link o_nav-link_secondary">+1</a>'
-            '</div>'
-            '<div class="dropdown-menu js_usermenu"><a data-oe-model="ir.ui.view" data-oe-id="456" data-oe-xpath="/t/a">Logout</a></div>'
-            '</nav>'
-            '<nav class="o_header_mobile">'
-            '<div class="oe_structure oe_structure_solo" data-oe-model="ir.ui.view" data-oe-id="77" data-oe-xpath="/data/xpath/li/div[1]">'
-            '<section><a href="/contactus">Contact Us</a></section>'
-            '</div>'
-            '</nav>'
-            '</header>'
-            '<footer>'
-            '<div id="footer" data-oe-model="ir.ui.view" data-oe-id="99" data-oe-xpath="/data/xpath/div"><section><p>Body</p></section></div>'
-            '<div class="o_footer_copyright">'
-            '<span class="o_footer_copyright_name me-2" data-oe-model="ir.ui.view" data-oe-id="88" data-oe-xpath="/data/xpath/span">Copyright © Company name</span>'
-            '</div>'
-            '</footer>'
-            '</div></body></html>'
-        )
         view_archs = {
             77: {
                 "id": 77,
                 "key": "website.header_call_to_action",
                 "name": "Header Call to Action",
+                "website_id": False,
+                "active": True,
                 "arch": '<data><xpath expr="." position="inside"><li><div class="oe_structure"><section><div class="container"><a href="/contactus" class="oe_unremovable btn btn-primary btn_cta">Contact Us</a></div></section></div></li></xpath></data>',
             },
             78: {
                 "id": 78,
                 "key": "website.header_text_element",
                 "name": "Header Text element",
+                "website_id": False,
+                "active": True,
                 "arch": '<data><xpath expr="." position="inside"><li><t t-if="a"><div>A</div></t><t t-else=""><div class="s_text_block"><a href="tel:+1" class="nav-link o_nav-link_secondary">+1</a></div></t></li></xpath></data>',
             },
             88: {
                 "id": 88,
                 "key": "website.footer_copyright_company_name",
                 "name": "Copyright",
+                "website_id": False,
+                "active": True,
                 "arch": '<data><xpath expr="//span" position="replace"><span class="o_footer_copyright_name me-2">Copyright © Company name</span></xpath></data>',
             },
         }
+
+        def fake_call(model, method, args, kwargs, db):
+            if method == "search_read":
+                domain = args[0]
+                keys = next((cond[2] for cond in domain if isinstance(cond, (list, tuple)) and cond[0] == "key" and cond[1] == "in"), None)
+                if keys is not None:
+                    return [v for v in view_archs.values() if v["key"] in keys]
+                return []
+            if method == "read":
+                return [view_archs[i] for i in args[0]]
+            return []
+
         catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
             patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
             patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
-            patch(
-                "mcp_odoo.tools.website._website_18.context._call",
-                side_effect=lambda model, method, args, kwargs, db: [view_archs[i] for i in args[0]],
-            ),
+            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
         ):
             header_slots = website_18.list_page_snippets(region="header")["snippets"]
@@ -1631,12 +1619,12 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
         self.assertEqual(save_section.call_count, 3)
         self.assertEqual(save_section.call_args_list[0].args[0], 77)
-        self.assertEqual(save_section.call_args_list[0].args[2], "/data/xpath/li/div[1]")
+        self.assertEqual(save_section.call_args_list[0].args[2], "/data/xpath/li/div")
         cta_el = save_section.call_args_list[0].args[1]
         self.assertIn("btn-secondary", cta_el.xpath(".//a")[0].get("class"))
         self.assertIn("oe_unremovable", cta_el.xpath(".//a")[0].get("class"))
         self.assertEqual(save_section.call_args_list[1].args[0], 78)
-        self.assertEqual(save_section.call_args_list[1].args[2], "/data/xpath/li/t[2]/div[1]")
+        self.assertEqual(save_section.call_args_list[1].args[2], "/data/xpath/li/t[2]/div")
         self.assertEqual(save_section.call_args_list[2].args[0], 88)
         self.assertEqual(save_section.call_args_list[2].args[2], "/data/xpath/span")
 
@@ -1757,63 +1745,120 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             chosen = website_18.context._page_record(None, "/", None, None)
         self.assertEqual(chosen["id"], 4)
 
-    def test_dynamic_structural_slots_discover_custom_addon_views_and_skip_non_editable(self) -> None:
-        rendered_page = (
-            '<html><body><div id="wrapwrap">'
-            '<header>'
-            '<div class="custom_announcement" data-oe-model="ir.ui.view" data-oe-id="201" data-oe-xpath="/data/xpath/div">'
-            '<p>Announcement</p>'
-            '</div>'
-            '<div class="s_social_media" data-oe-model="ir.ui.view" data-oe-id="101" data-oe-xpath="/data/xpath/div">'
-            '<a href="/website/social/facebook"><i class="fa fa-facebook"/></a>'
-            '<a href="/website/social/twitter"><i class="fa fa-twitter"/></a>'
-            '</div>'
-            '<div class="o_not_editable" data-oe-model="ir.ui.view" data-oe-id="999" data-oe-xpath="/t/div"><p>Ignored</p></div>'
-            '</header>'
-            '<footer>'
-            '<div id="o_footer_scrolltop_wrapper" data-oe-model="ir.ui.view" data-oe-id="104" data-oe-xpath="/data/xpath/div">'
-            '<a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a>'
-            '</div>'
-            '</footer>'
-            '</div></body></html>'
-        )
+    def test_structural_slots_resolve_hardcoded_and_explicit_custom_views_via_rpc(self) -> None:
         view_archs = {
+            50: {
+                "id": 50,
+                "key": "website.template_header_hamburger",
+                "name": "Template Header Hamburger",
+                "website_id": False,
+                "active": True,
+                "arch": '<data><t t-call="website.placeholder_header_text_element"><t t-set="_txt_elt_content" t-valuef="phone_mail"/></t></data>',
+            },
+            78: {
+                "id": 78,
+                "key": "website.header_text_element",
+                "name": "Header Text element",
+                "website_id": False,
+                "active": True,
+                "arch": (
+                    '<data><xpath expr="." position="inside"><li>'
+                    '<t t-if="_txt_elt_content == \'sentence\'"><div class="s_text_block"><small>Sentence</small></div></t>'
+                    '<t t-elif="_txt_elt_content == \'phone_mail\'"><div class="s_text_block"><a href="tel:+1">+1</a></div></t>'
+                    '<t t-else=""><div class="s_text_block"><a href="tel:+2">+2</a></div></t>'
+                    '</li></xpath></data>'
+                ),
+            },
             201: {
                 "id": 201,
                 "key": "my_theme.header_announcement",
                 "name": "Header Announcement",
+                "website_id": False,
+                "active": True,
                 "arch": '<data><xpath expr="//header" position="inside"><div class="custom_announcement"><p>Announcement</p></div></xpath></data>',
             },
             101: {
                 "id": 101,
                 "key": "website.header_social_links",
                 "name": "Header Social Links",
+                "website_id": [1, "Site A"],
+                "active": True,
                 "arch": '<data><xpath expr="." position="inside"><div class="s_social_media"><a href="/website/social/facebook"><i class="fa fa-facebook"/></a><a href="/website/social/twitter"><i class="fa fa-twitter"/></a></div></xpath></data>',
+            },
+            102: {
+                "id": 102,
+                "key": "website.header_social_links",
+                "name": "Header Social Links",
+                "website_id": False,
+                "active": False,
+                "arch": '<data/>',
             },
             104: {
                 "id": 104,
                 "key": "website.option_footer_scrolltop",
                 "name": "Scroll to Top",
+                "website_id": False,
+                "active": True,
                 "arch": '<data><xpath expr="//div[@id=\'footer\']" position="after"><div id="o_footer_scrolltop_wrapper"><a id="o_footer_scrolltop" href="#top" class="btn btn-primary rounded-circle"><span class="oi oi-chevron-up"/></a></div></xpath></data>',
             },
+            105: {
+                "id": 105,
+                "key": "website.footer_no_copyright",
+                "name": "No Copyright",
+                "website_id": False,
+                "active": True,
+                "arch": '<data/>',
+            },
+            106: {
+                "id": 106,
+                "key": "website.footer_copyright_company_name",
+                "name": "Copyright",
+                "website_id": False,
+                "active": True,
+                "arch": '<data><xpath expr="//span" position="replace"><span class="o_footer_copyright_name me-2">Copyright © Company name</span></xpath></data>',
+            },
+            91: {
+                "id": 91,
+                "key": "website.footer_custom",
+                "name": "Default",
+                "website_id": False,
+                "active": True,
+                "arch": '<data><xpath expr="//div[@id=\'footer\']" position="replace"><div id="footer"/></xpath></data>',
+            },
         }
+
+        def fake_call(model, method, args, kwargs, db):
+            if method == "search_read":
+                domain = args[0]
+                keys = next((cond[2] for cond in domain if isinstance(cond, (list, tuple)) and cond[0] == "key" and cond[1] == "in"), None)
+                if keys is not None:
+                    return [v for v in view_archs.values() if v["key"] in keys]
+                arch_needle = next((cond[2] for cond in domain if isinstance(cond, (list, tuple)) and cond[0] == "arch_db"), None)
+                if arch_needle == "placeholder_header_text_element":
+                    return [view_archs[50]]
+                if arch_needle is not None:
+                    return [view_archs[91]]
+                return []
+            if method == "read":
+                return [view_archs[i] for i in args[0]]
+            return []
+
         catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
             patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
             patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
-            patch(
-                "mcp_odoo.tools.website._website_18.context._call",
-                side_effect=lambda model, method, args, kwargs, db: [view_archs[i] for i in args[0]],
-            ),
+            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
         ):
             header_slots = website_18.list_page_snippets(region="header")["snippets"]
             self.assertEqual(
                 [s["key"] for s in header_slots],
-                ["my_theme.header_announcement", "website.header_social_links"],
+                ["website.header_text_element", "website.header_social_links"],
             )
+            self.assertEqual(header_slots[0]["links"][0]["value"], "tel:+1")
+            footer_slots = website_18.list_page_snippets(region="footer")["snippets"]
+            self.assertEqual([s["key"] for s in footer_slots], ["website.option_footer_scrolltop"])
             website_18.edit_header(slot="my_theme.header_announcement", texts={"text_0": "New release!"})
             website_18.edit_header(slot="website.header_social_links", remove_items=["link_1"])
             website_18.edit_footer(
@@ -1846,71 +1891,90 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(len(desc["images"]), 1)
 
     def test_region_local_customize_options_discovered_and_saved_generically(self) -> None:
-        rendered_page = (
-            '<html><body><div id="wrapwrap"><footer>'
-            '<div id="footer" data-oe-model="ir.ui.view" data-oe-id="91" data-oe-xpath="/data/xpath/div">'
-            '<section data-snippet="s_text_block"><p>Footer</p></section>'
-            '</div>'
-            '<div id="custom_widget_wrap" class="d-flex justify-content-center" '
-            'data-oe-model="ir.ui.view" data-oe-id="305" data-oe-xpath="/data/xpath/div">'
-            '<a href="#top">Top</a>'
-            '</div>'
-            '</footer></div></body></html>'
-        )
         catalog = parse_view_arch(
             '<root><div id="snippet_options">'
             '<div data-selector="#wrapwrap > footer">'
-            '<we-checkbox data-name="custom_widget_opt" data-customize-website-views="my_mod.widget"/>'
-            '<we-select data-name="widget_align" data-apply-to="#custom_widget_wrap">'
+            '<we-checkbox data-name="footer_scrolltop_opt" data-customize-website-views="website.option_footer_scrolltop"/>'
+            '<we-select data-name="scrolltop_align" data-apply-to="#o_footer_scrolltop_wrapper">'
             '<we-button string="Left" data-select-class="justify-content-start"/>'
             '<we-button string="Right" data-select-class="justify-content-end"/>'
             '</we-select>'
             '</div>'
             '</div></root>'
         )
-        view_arch = (
-            '<data><xpath expr="//div[@id=\'footer\']" position="after">'
-            '<div id="custom_widget_wrap" class="d-flex justify-content-center"><a href="#top">Top</a></div>'
-            '</xpath></data>'
-        )
+        view_archs = {
+            91: {
+                "id": 91,
+                "key": "website.footer_custom",
+                "name": "Default",
+                "website_id": False,
+                "active": True,
+                "arch": '<data><xpath expr="//div[@id=\'footer\']" position="replace"><div id="footer"><section data-snippet="s_text_block"><p>Footer</p></section></div></xpath></data>',
+            },
+            305: {
+                "id": 305,
+                "key": "website.option_footer_scrolltop",
+                "name": "Scroll to Top",
+                "website_id": False,
+                "active": True,
+                "arch": (
+                    '<data><xpath expr="//div[@id=\'footer\']" position="after">'
+                    '<div id="o_footer_scrolltop_wrapper" class="d-flex justify-content-center"><a href="#top">Top</a></div>'
+                    '</xpath></data>'
+                ),
+            },
+        }
+
+        def fake_call(model, method, args, kwargs, db):
+            if method == "search_read":
+                domain = args[0]
+                keys = next((cond[2] for cond in domain if isinstance(cond, (list, tuple)) and cond[0] == "key" and cond[1] == "in"), None)
+                if keys is not None:
+                    return [v for v in view_archs.values() if v["key"] in keys]
+                if any(isinstance(cond, (list, tuple)) and cond[0] == "arch_db" for cond in domain):
+                    return [view_archs[91]]
+                return []
+            if method == "read":
+                return [view_archs[i] for i in args[0]]
+            return []
+
         with (
             patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
             patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
             patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
-            patch("mcp_odoo.tools.website._website_18.context._read_one", return_value={"id": 305, "arch": view_arch}),
+            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call),
             patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
         ):
             listed = website_18.list_customize_options(snippet="o_footer")["options"]
-            self.assertEqual([opt["id"] for opt in listed], ["custom_widget_opt", "widget_align"])
-            res = website_18.edit_footer(options={"widget_align": "Right"})
+            self.assertEqual([opt["id"] for opt in listed], ["footer_scrolltop_opt", "scrolltop_align"])
+            res = website_18.edit_footer(options={"scrolltop_align": "Right"})
         self.assertTrue(res["saved"])
         self.assertEqual(save_section.call_args.args[0], 305)
         self.assertEqual(save_section.call_args.args[2], "/data/xpath/div")
         self.assertIn("justify-content-end", save_section.call_args.args[1].get("class"))
 
-    def test_active_footer_view_prefers_branded_footer_from_rendered_html(self) -> None:
-        rendered_page = (
-            '<html><body><div id="wrapwrap"><footer>'
-            '<div id="footer" data-oe-model="ir.ui.view" data-oe-id="412" data-oe-xpath="/data/xpath/div">'
-            '<section data-snippet="s_text_block"><p>Custom Theme Footer</p></section>'
-            '</div>'
-            '</footer></div></body></html>'
-        )
+    def test_active_footer_view_resolves_custom_theme_footer_via_orm_fallback(self) -> None:
         footer_arch = (
             '<data><xpath expr="//div[@id=\'footer\']" position="replace">'
             '<div id="footer"><section data-snippet="s_text_block"><p>Custom Theme Footer</p></section></div>'
             '</xpath></data>'
         )
-        with (
-            patch("mcp_odoo.tools.website._website_18.context._fetch_page_html", return_value=rendered_page),
-            patch("mcp_odoo.tools.website._website_18.context._read_one", return_value={"id": 412, "arch": footer_arch}),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
-        ):
+
+        def fake_call(model, method, args, kwargs, db):
+            domain = args[0]
+            if any(isinstance(cond, (list, tuple)) and cond == ("key", "=", "website.layout") for cond in domain):
+                return [{"id": 10}]
+            if any(isinstance(cond, (list, tuple)) and cond[0] == "inherit_id" and cond[1] == "in" for cond in domain):
+                return []
+            return [
+                {"id": 411, "key": "theme.footer", "website_id": False, "active": True, "arch": footer_arch},
+                {"id": 412, "key": "theme.footer", "website_id": [1, "Site A"], "active": True, "arch": footer_arch},
+            ]
+
+        with patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call):
             view_id, _, footer_el = website_18.context._active_footer_view(1, None)
         self.assertEqual(view_id, 412)
         self.assertEqual(footer_el.get("id"), "footer")
-        raw_call.assert_not_called()
 
     def test_render_snippet_catalog_uses_render_public_asset_and_clones_rendered_body(self) -> None:
         website_api.clear_catalog_cache()
