@@ -23,6 +23,7 @@ from .xml import (
     CSS_POSITION_RE,
     WebsiteError,
     as_bool,
+    dataset_attr_name,
     element_classes,
     remove_editor_only_content,
     set_classes,
@@ -295,7 +296,16 @@ def apply_single_local_option(
         desired = as_bool(requested)
         tokens = (attrs.get("data-toggle-class") or attrs.get("data-select-class") or "").split()
         for target in targets:
-            set_classes(target, tokens, desired)
+            if tokens:
+                set_classes(target, tokens, desired)
+            if "data-select-data-attribute" in attrs or "data-select-attribute" in attrs:
+                apply_control_value(
+                    target,
+                    attrs,
+                    str(attrs.get("data-select-data-attribute") or attrs.get("data-select-attribute") or "true")
+                    if desired
+                    else "",
+                )
         return requested
     for target in targets:
         apply_control_value(target, attrs, str(requested))
@@ -400,17 +410,26 @@ def apply_choice(
         set_classes(target, list(all_classes), False)
         selected_classes = str(attrs.get("data-select-class") or "").split()
         set_classes(target, selected_classes, True)
-        if "data-is-animation-type-selection" in attrs and not selected_classes:
-            anim_classes = [
-                tok
-                for tok in element_classes(target)
-                if tok == "o_animate" or tok.startswith(("o_animate_", "o_anim_"))
-            ]
-            set_classes(target, anim_classes, False)
-            for prop in ("animation-delay", "animation-duration", "--wanim-intensity"):
-                set_style(target, prop, "")
-            target.attrib.pop("data-scroll-zone-start", None)
-            target.attrib.pop("data-scroll-zone-end", None)
+        if "data-is-animation-type-selection" in attrs:
+            if not selected_classes:
+                anim_classes = [
+                    tok
+                    for tok in element_classes(target)
+                    if tok == "o_animate" or tok.startswith(("o_animate_", "o_anim_"))
+                ]
+                set_classes(target, anim_classes, False)
+                for prop in ("animation-delay", "animation-duration", "--wanim-intensity"):
+                    set_style(target, prop, "")
+            if "o_animate_on_scroll" in selected_classes:
+                if "data-scroll-zone-start" not in target.attrib:
+                    target.set("data-scroll-zone-start", "0")
+                if "data-scroll-zone-end" not in target.attrib:
+                    target.set("data-scroll-zone-end", "100")
+            else:
+                target.attrib.pop("data-scroll-zone-start", None)
+                target.attrib.pop("data-scroll-zone-end", None)
+                target.attrib.pop("data-scrollzonestart", None)
+                target.attrib.pop("data-scrollzoneend", None)
     if "data-toggle-class" in attrs:
         desired = True if requested is None else (False if requested is False else True)
         set_classes(target, str(attrs.get("data-toggle-class") or "").split(), desired)
@@ -441,11 +460,30 @@ def apply_control_value(target: etree._Element, attrs: dict[str, Any], value: st
     if "data-select-attribute" in attrs:
         attribute = str(attrs.get("data-attribute-name") or attrs.get("data-name") or "")
         if attribute:
-            target.set(attribute, value)
+            if value:
+                target.set(attribute, value)
+            else:
+                target.attrib.pop(attribute, None)
     if "data-select-data-attribute" in attrs:
         attribute = str(attrs.get("data-attribute-name") or attrs.get("data-name") or "")
         if attribute:
-            target.set("data-" + attribute.removeprefix("data-"), value)
+            attr_key = dataset_attr_name(attribute)
+            formatted = value.strip()
+            save_unit = str(attrs.get("data-save-unit") or attrs.get("data-unit") or "")
+            if (
+                save_unit
+                and "data-with-unit" not in attrs
+                and formatted.endswith(save_unit)
+                and re.fullmatch(
+                    r"-?(?:\d+\.?\d*|\.\d+)", formatted.removesuffix(save_unit).strip()
+                )
+            ):
+                formatted = formatted.removesuffix(save_unit).strip()
+            target.set(attr_key, formatted)
+            legacy_attr = "data-" + attribute.removeprefix("data-")
+            if legacy_attr != attr_key:
+                target.attrib.pop(legacy_attr, None)
+                target.attrib.pop(legacy_attr.lower(), None)
     if "data-select-property" in attrs:
         prop_name = str(attrs.get("data-property-name") or attrs.get("data-name") or "")
         if prop_name:

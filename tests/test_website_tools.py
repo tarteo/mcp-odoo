@@ -2108,6 +2108,77 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertNotIn("o_animate", cls)
         self.assertNotIn("o_anim_fade_in", cls)
 
+    def test_select_data_attribute_maps_camelcase_dataset_names_to_kebab_data_attrs(self) -> None:
+        catalog = parse_view_arch(
+            '<root><div id="snippet_options">'
+            '<div data-js="WebsiteAnimate" data-selector=".o_animable, section .row > div">'
+            '<we-select data-is-animation-type-selection="true" string="Animation">'
+            '<we-button data-select-class="">None</we-button>'
+            '<we-button data-select-class="o_animate">On Appearance</we-button>'
+            '<we-button data-select-class="o_animate o_animate_on_scroll">On Scroll</we-button>'
+            '</we-select>'
+            '<we-row string="Scroll Zone">'
+            '<we-input data-unit="%" data-step="1" data-select-data-attribute="" '
+            'data-attribute-name="scrollZoneStart"/>'
+            '<we-input data-unit="%" data-step="1" data-select-data-attribute="" '
+            'data-attribute-name="scrollZoneEnd"/>'
+            '</we-row>'
+            '</div>'
+            '<div data-js="Map" data-selector="section">'
+            '<we-input string="Address" data-select-data-attribute="" data-attribute-name="mapAddress"/>'
+            '<we-select string="Type" data-attribute-name="mapType">'
+            '<we-button data-select-data-attribute="m">Road</we-button>'
+            '<we-button data-select-data-attribute="k">Satellite</we-button>'
+            '</we-select>'
+            '</div>'
+            '</div></root>'
+        )
+        snippet = parse_view_arch(
+            '<section data-snippet="s_three_columns"><div class="container"><div class="row">'
+            '<div class="col-lg-4" data-scrollzonestart="5" data-scrollzoneend="95"><p>One</p></div>'
+            '</div></div></section>'
+        )
+        apply_local_customize_options(
+            catalog,
+            snippet,
+            {"address": "4180 Meadow Creek Rd", "type": "k"},
+        )
+        self.assertEqual(snippet.get("data-map-address"), "4180 Meadow Creek Rd")
+        self.assertEqual(snippet.get("data-map-type"), "k")
+        sec_defs = {d["id"]: d for d in customize_option_definitions(catalog, snippet)}
+        self.assertEqual(sec_defs["address"]["value"], "4180 Meadow Creek Rd")
+        self.assertEqual(sec_defs["type"]["value"], "k")
+        self.assertTrue(
+            next(c for c in sec_defs["type"]["choices"] if c["value"] == "k")["active"]
+        )
+
+        col0 = website_api.find_repeatable_item(snippet, "col_0")
+        apply_local_customize_options(
+            catalog,
+            col0,
+            {
+                "animation": "o_animate o_animate_on_scroll",
+                "scroll-zone": "10%",
+                "scroll-zone_1": 90,
+            },
+        )
+        self.assertEqual(col0.get("data-scroll-zone-start"), "10")
+        self.assertEqual(col0.get("data-scroll-zone-end"), "90")
+        self.assertIsNone(col0.get("data-scrollzonestart"))
+        self.assertIsNone(col0.get("data-scrollzoneend"))
+
+        col_defs = {d["id"]: d for d in customize_option_definitions(catalog, col0)}
+        self.assertEqual(col_defs["scroll-zone"]["value"], "10")
+        self.assertEqual(col_defs["scroll-zone_1"]["value"], "90")
+
+        # Switching away from On Scroll clears scroll zone attributes; selecting On Scroll initializes defaults.
+        apply_local_customize_options(catalog, col0, {"animation": "o_animate"})
+        self.assertIsNone(col0.get("data-scroll-zone-start"))
+        self.assertIsNone(col0.get("data-scroll-zone-end"))
+        apply_local_customize_options(catalog, col0, {"animation": "o_animate o_animate_on_scroll"})
+        self.assertEqual(col0.get("data-scroll-zone-start"), "0")
+        self.assertEqual(col0.get("data-scroll-zone-end"), "100")
+
     def test_customize_defs_generate_readable_ids_from_row_or_css_property(self) -> None:
         catalog = parse_view_arch(
             '<root><div id="snippet_options">'

@@ -13,6 +13,7 @@ from .xml import (
     COL_LG_RE,
     COL_MOBILE_RE,
     OFFSET_LG_RE,
+    dataset_attr_name,
     element_classes,
     selector_branch_matches,
     selector_matches,
@@ -275,6 +276,10 @@ def choice_active(
     css_property = attrs.get("data-css-property")
     if css_property:
         return style_value(target.get("style"), str(css_property)) == choice["value"]
+    if "data-select-data-attribute" in attrs:
+        attribute = str(attrs.get("data-attribute-name") or attrs.get("data-name") or "")
+        if attribute:
+            return target.get(dataset_attr_name(attribute)) == choice["value"]
     attribute = attrs.get("data-attribute-name")
     if attribute:
         return target.get(str(attribute)) == choice["value"]
@@ -322,6 +327,18 @@ def option_current_value(
     css_property = control.get("data-css-property")
     if css_property:
         return style_value(target.get("style"), css_property)
+    if "data-select-data-attribute" in control.attrib or any(
+        "data-select-data-attribute" in ch["attributes"] for ch in choices
+    ):
+        attribute = str(control.get("data-attribute-name") or control.get("data-name") or "")
+        if attribute:
+            return target.get(dataset_attr_name(attribute))
+    if "data-select-attribute" in control.attrib or any(
+        "data-select-attribute" in ch["attributes"] for ch in choices
+    ):
+        attribute = str(control.get("data-attribute-name") or control.get("data-name") or "")
+        if attribute:
+            return target.get(attribute)
     return None
 
 

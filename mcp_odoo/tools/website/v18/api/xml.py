@@ -227,6 +227,13 @@ def as_bool(value: Any) -> bool:
     return str(value).strip().casefold() in {"1", "true", "yes", "on"}
 
 
+def dataset_attr_name(name: str) -> str:
+    """Convert a DOM dataset key (e.g. 'scrollZoneStart') to its HTML data-* attribute."""
+    raw = str(name).strip().removeprefix("data-")
+    kebab = re.sub(r"(?<!-)([A-Z])", lambda m: f"-{m.group(1).lower()}", raw).lstrip("-")
+    return f"data-{kebab}"
+
+
 def insert_child_at(container: etree._Element, source: etree._Element, position: int | None) -> None:
     if position is None:
         container.append(source)
