@@ -6,13 +6,14 @@ import copy
 from collections.abc import Callable
 from typing import Any
 
-from lxml import etree, html
+from lxml import etree
 
-from .dom import (
+from .xml import (
     WebsiteError,
-    _classes,
-    _remove_editor_only_content,
-    _selector_matches,
+    element_classes,
+    parse_rendered_fragment,
+    remove_editor_only_content,
+    selector_matches,
 )
 
 _CATALOG_CACHE: dict[tuple[str, str, int, int], etree._Element] = {}
@@ -49,7 +50,7 @@ def render_template(
     )
     if not isinstance(rendered, str) or not rendered.strip():
         raise WebsiteError(f"Odoo returned an empty rendered template for {key!r}")
-    return _parse_rendered_fragment(rendered)
+    return parse_rendered_fragment(rendered)
 
 
 def render_snippet_catalog(
@@ -183,18 +184,22 @@ def snippet_source_from_catalog(
                 source = copy.deepcopy(matches[0])
             elif template.tag in {"t", "_fragment"}:
                 first_el = next((c for c in template if isinstance(c.tag, str)), None)
-                source = copy.deepcopy(first_el) if first_el is not None else copy.deepcopy(template)
+                source = (
+                    copy.deepcopy(first_el) if first_el is not None else copy.deepcopy(template)
+                )
             else:
                 source = copy.deepcopy(template)
     else:
         raise WebsiteError(f"snippet {snippet!r} has no rendered body in the Odoo catalog")
     source.set("data-snippet", snippet)
-    _remove_editor_only_content(source)
+    remove_editor_only_content(source)
     # Honor Odoo's ImageSnippet onBuilt metadata: replace image placeholders with <img>
-    for opt in catalog.xpath('.//*[@id="snippet_options"]//*[@data-js="ImageSnippet"][@data-selector]'):
-        if _selector_matches(catalog, source, str(opt.get("data-selector") or "")):
+    for opt in catalog.xpath(
+        './/*[@id="snippet_options"]//*[@data-js="ImageSnippet"][@data-selector]'
+    ):
+        if selector_matches(catalog, source, str(opt.get("data-selector") or "")):
             img = etree.Element("img")
-            preserved = [t for t in sorted(_classes(source)) if t == snippet]
+            preserved = [t for t in sorted(element_classes(source)) if t == snippet]
             img.set("class", " ".join([*preserved, "img", "img-fluid"]))
             img.set("alt", "")
             img.set("src", "")
@@ -217,16 +222,3 @@ def snippet_source(
         snippet,
         render_template_fn=lambda key: render_template(rpc, database, website_id, key),
     )
-
-
-def _parse_rendered_fragment(rendered: str) -> etree._Element:
-    text = rendered.strip()
-    if not text:
-        raise WebsiteError("Odoo returned an empty rendered template")
-    try:
-        return etree.fromstring(
-            f"<_fragment>{text}</_fragment>".encode("utf-8"),
-            parser=etree.XMLParser(remove_comments=False),
-        )
-    except etree.XMLSyntaxError:
-        return html.fragment_fromstring(text, create_parent="_fragment")

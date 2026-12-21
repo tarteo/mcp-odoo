@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import Field
 
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
-from . import context, customize
-from .context import PageId, PageUrl, WebsiteId
+from ..services import catalog, customize, rpc, views
+from .params import PageId, PageUrl, WebsiteId
+
+_CUSTOM_SCSS_ASSET = "/website/static/src/scss/user_custom_rules.scss"
+_CUSTOM_SCSS_BUNDLE = "web.assets_frontend"
+_CUSTOM_SCSS_ATTACHMENT_URL = f"/_custom/{_CUSTOM_SCSS_BUNDLE}{_CUSTOM_SCSS_ASSET}"
 
 
-def _available_themes(database: str | None) -> list[dict]:
-    domain = context._call_public("ir.module.module", "get_themes_domain", [], {}, database)
-    records = context._call(
+def available_themes(database: str | None) -> list[dict]:
+    domain = rpc.call_public("ir.module.module", "get_themes_domain", [], {}, database)
+    return rpc.call(
         "ir.module.module",
         "search_read",
         [domain],
@@ -28,7 +32,6 @@ def _available_themes(database: str | None) -> list[dict]:
         },
         database,
     )
-    return records
 
 
 @tool_name("list_theme_options")
@@ -41,9 +44,9 @@ def list_theme_options(
     database: Database = None,
 ) -> dict:
     """List protected Odoo theme controls and available themes for switch_theme."""
-    website, url, page = context._editor_target(page_id, page_url, website_id, database)
-    catalog = context._render_snippet_catalog(website, database)
-    options = customize._global_customize_definitions(catalog)
+    website, url, page = views.editor_target(page_id, page_url, website_id, database)
+    catalog_doc = catalog.render_snippet_catalog(website, database)
+    options = customize.global_customize_definitions(catalog_doc)
     if search:
         needle = search.casefold()
         options = [
@@ -53,9 +56,9 @@ def list_theme_options(
             or needle in str(option.get("label", "")).casefold()
             or needle in str(option.get("section", "")).casefold()
         ]
-    themes = _available_themes(database)
-    website_record = context._read_one("website", website, ["theme_id"], database)
-    current_theme_id = context._m2o_id(website_record.get("theme_id"))
+    themes = available_themes(database)
+    website_record = rpc.read_one("website", website, ["theme_id"], database)
+    current_theme_id = rpc.m2o_id(website_record.get("theme_id"))
     for theme in themes:
         theme["current"] = theme["id"] == current_theme_id
     if search:
@@ -88,8 +91,8 @@ def _apply_scss_group(
     invalid = [key for key in entries if not re.fullmatch(r"[A-Za-z0-9_-]+", key)]
     if invalid:
         raise ValueError(f"invalid {kind} key(s): {invalid}")
-    values = {key: customize._scss_literal(value, color=color) for key, value in entries.items()}
-    context._call_ui_void(
+    values = {key: customize.scss_literal(value, color=color) for key, value in entries.items()}
+    rpc.call_ui_void(
         "web_editor.assets",
         "make_scss_customization",
         None,
@@ -104,17 +107,21 @@ def _apply_scss_group(
 def set_theme_options(
     variables: Annotated[
         dict[str, str | int | float | bool | list[str] | None],
-        Field(description="Semantic user_values.scss keys and values, such as layout, font, headings-font, google-fonts, and font-size-base."),
-    ] | None = None,
+        Field(
+            description="Semantic user_values.scss keys and values, such as layout, font, headings-font, google-fonts, and font-size-base."
+        ),
+    ]
+    | None = None,
     colors: Annotated[
         dict[str, str | int | float | bool | None],
         Field(description="user_color_palette.scss keys and CSS colors, such as o-color-1: #123456."),
-    ] | None = None,
+    ]
+    | None = None,
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
     """Simplified UI-equivalent SCSS customization through web_editor.assets.make_scss_customization."""
-    resolved = context._resolve_website_id(website_id, database)
+    resolved = views.resolve_website_id(website_id, database)
     if not variables and not colors:
         raise ValueError("provide variables and/or colors")
     applied: dict[str, dict[str, str]] = {}
@@ -122,7 +129,7 @@ def set_theme_options(
         applied["variables"] = _apply_scss_group(
             variables,
             kind="theme variable",
-            url=customize._USER_VALUES_SCSS,
+            url=customize.USER_VALUES_SCSS,
             color=False,
             website_id=resolved,
             database=database,
@@ -131,17 +138,12 @@ def set_theme_options(
         applied["colors"] = _apply_scss_group(
             colors,
             kind="color",
-            url=customize._USER_COLORS_SCSS,
+            url=customize.USER_COLORS_SCSS,
             color=True,
             website_id=resolved,
             database=database,
         )
     return {"website_id": resolved, "applied": applied}
-
-
-_CUSTOM_SCSS_ASSET = "/website/static/src/scss/user_custom_rules.scss"
-_CUSTOM_SCSS_BUNDLE = "web.assets_frontend"
-_CUSTOM_SCSS_ATTACHMENT_URL = f"/_custom/{_CUSTOM_SCSS_BUNDLE}{_CUSTOM_SCSS_ASSET}"
 
 
 @tool_name("get_custom_scss")
@@ -154,8 +156,8 @@ def get_custom_scss(
     database: Database = None,
 ) -> dict:
     """Read the Odoo 18 website's customized user_custom_rules.scss source."""
-    resolved = context._resolve_website_id(website_id, database)
-    records = context._call(
+    resolved = views.resolve_website_id(website_id, database)
+    records = rpc.call(
         "ir.attachment",
         "search_read",
         [[
@@ -201,8 +203,8 @@ def set_custom_scss(
     database: Database = None,
 ) -> dict:
     """Replace the Odoo 18 website's user_custom_rules.scss through the editor API."""
-    resolved = context._resolve_website_id(website_id, database)
-    context._call_ui_void(
+    resolved = views.resolve_website_id(website_id, database)
+    rpc.call_ui_void(
         "web_editor.assets",
         "save_asset",
         None,
@@ -233,13 +235,14 @@ def switch_theme(
     """Switch or install an Odoo 18 website theme using ir.module.module.button_choose_theme."""
     if not theme.strip():
         raise ValueError("theme must not be empty")
-    resolved = context._resolve_website_id(website_id, database)
-    themes = _available_themes(database)
+    resolved = views.resolve_website_id(website_id, database)
+    themes = available_themes(database)
     needle = theme.strip().casefold()
     exact = [
         item
         for item in themes
-        if needle in {
+        if needle
+        in {
             str(item.get("name", "")).casefold(),
             str(item.get("shortdesc", "")).casefold(),
             str(item.get("shortdesc", "")).casefold().replace("theme", "").strip(),
@@ -258,7 +261,7 @@ def switch_theme(
             f"theme {theme!r} is missing or ambiguous; use a technical name from list_theme_options"
         )
     selected = exact[0]
-    result = context._call_public(
+    result = rpc.call_public(
         "ir.module.module",
         "button_choose_theme",
         [int(selected["id"])],

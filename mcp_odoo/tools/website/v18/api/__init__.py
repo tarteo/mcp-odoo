@@ -5,7 +5,7 @@ calls. Persistence goes through Odoo's public ``ir.ui.view.save`` editor
 contract rather than a raw ``arch_db`` write.
 """
 
-from . import catalog, customize, dom, editing
+from . import catalog, customize_apply, customize_defs, editing, inspect, media, xml
 from .catalog import (
     clear_catalog_cache,
     list_snippets,
@@ -15,22 +15,13 @@ from .catalog import (
     snippet_source,
     snippet_source_from_catalog,
 )
-from .customize import apply_local_customize_options, customize_option_definitions
-from .dom import (
-    WebsiteError,
-    find_repeatable_item,
-    find_snippet,
-    page_wrap,
-    parse_view_arch,
-    serialize_view,
-    snippet_descriptions,
-    snippet_descriptions_from_element,
+from .customize_apply import apply_local_customize_options, apply_single_local_option
+from .customize_defs import (
+    customize_option_definitions,
+    match_option_element,
+    match_option_elements,
 )
 from .editing import (
-    _insert_child_at,
-    _replace_contents,
-    _safe_inline_html_url,
-    _safe_web_url,
     edit_snippet_elements,
     insert_snippet_element,
     set_device_visibility,
@@ -40,22 +31,35 @@ from .editing import (
     set_text_styles,
     set_text_tags,
 )
+from .inspect import (
+    find_repeatable_item,
+    find_snippet,
+    snippet_descriptions,
+    snippet_descriptions_from_element,
+)
+from .xml import WebsiteError, insert_child_at, page_wrap, parse_view_arch, serialize_view
 
 __all__ = [
     "WebsiteError",
     "apply_local_customize_options",
+    "apply_single_local_option",
     "catalog",
     "clear_catalog_cache",
-    "customize",
+    "customize_apply",
+    "customize_defs",
     "customize_option_definitions",
-    "dom",
     "edit_snippet_elements",
     "editing",
     "find_repeatable_item",
     "find_snippet",
+    "insert_child_at",
     "insert_snippet_element",
+    "inspect",
     "list_snippets",
     "list_snippets_from_catalog",
+    "match_option_element",
+    "match_option_elements",
+    "media",
     "page_wrap",
     "parse_view_arch",
     "render_snippet_catalog",
@@ -71,4 +75,5 @@ __all__ = [
     "snippet_descriptions_from_element",
     "snippet_source",
     "snippet_source_from_catalog",
+    "xml",
 ]

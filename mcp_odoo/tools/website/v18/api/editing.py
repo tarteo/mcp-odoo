@@ -5,56 +5,55 @@ from __future__ import annotations
 import copy
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from lxml import etree
 
-from mcp_odoo.website_html import _ALLOWED_LINK_CLASSES, _filter_classes, parse_inline_html
+from mcp_odoo.website_html import ALLOWED_LINK_CLASSES, filter_classes, parse_inline_html
 
-from .dom import (
-    WebsiteError,
-    _ALLOWED_SPACING_VALUES,
-    _ALL_TEXT_STYLE_CLASSES,
-    _SPACING_CLASS_PATTERNS,
-    _SPACING_EDGE_PREFIXES,
-    _TEXT_ALIGN_CLASSES,
-    _TEXT_STYLE_CLASSES,
-    _apply_background_image,
-    _background_image_map,
-    _classes,
-    _image_element_map,
-    _link_element_map,
-    _repeatable_item_map,
-    _selector_matches,
-    _set_classes,
-    _set_style,
-    _style_value,
-    _text_element_map,
-    _validate_bg_image_url,
+from .inspect import (
+    background_image_map,
     find_repeatable_item,
     find_snippet,
+    image_element_map,
+    link_element_map,
+    repeatable_item_map,
+    text_element_map,
+)
+from .media import (
+    apply_background_image,
+    safe_inline_html_url,
+    safe_web_url,
+    validate_bg_image_url,
+)
+from .xml import (
+    ALL_TEXT_STYLE_CLASSES,
+    ALLOWED_SPACING_VALUES,
+    SPACING_CLASS_PATTERNS,
+    SPACING_EDGE_PREFIXES,
+    TEXT_ALIGN_CLASSES,
+    TEXT_STYLE_CLASSES,
+    WebsiteError,
+    element_classes,
+    insert_child_at,
     page_wrap,
+    replace_contents,
+    selector_matches,
+    set_classes,
+    set_style,
+    style_value,
 )
 
-
-def _insert_child_at(container: etree._Element, source: etree._Element, position: int | None) -> None:
-    if position is None:
-        container.append(source)
-        return
-    el_children = [c for c in container if isinstance(c.tag, str)]
-    if position < 0 or position > len(el_children):
-        raise WebsiteError(f"position must be between 0 and {len(el_children)}")
-    if position == len(el_children):
-        container.append(source)
-    else:
-        container.insert(container.index(el_children[position]), source)
+ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"})
+STRUCTURAL_LINK_CLASSES = frozenset(
+    {"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"}
+)
 
 
 def set_device_visibility(element: etree._Element, visibility: str) -> str:
     """Set Odoo's editor device visibility classes on a snippet or region."""
     if visibility not in {"all", "desktop", "mobile"}:
         raise WebsiteError("device_visibility must be 'all', 'desktop', or 'mobile'")
-    classes = _classes(element)
+    classes = element_classes(element)
     mobile_marker = "o_snippet_mobile_invisible" in classes
     desktop_marker = "o_snippet_desktop_invisible" in classes
     if mobile_marker:
@@ -83,25 +82,25 @@ def set_snippet_spacing(element: etree._Element, spacing: dict[str, int]) -> dic
     """Set vertical padding on a selected snippet using Odoo's pt*/pb* utility classes."""
     if not spacing:
         raise WebsiteError("spacing must not be empty")
-    invalid_edges = set(spacing) - set(_SPACING_EDGE_PREFIXES)
+    invalid_edges = set(spacing) - set(SPACING_EDGE_PREFIXES)
     if invalid_edges:
         raise WebsiteError(f"unknown spacing edge(s): {sorted(invalid_edges)}")
     for edge, value in spacing.items():
-        if isinstance(value, bool) or not isinstance(value, int) or value not in _ALLOWED_SPACING_VALUES:
+        if isinstance(value, bool) or not isinstance(value, int) or value not in ALLOWED_SPACING_VALUES:
             raise WebsiteError(
                 "spacing values must be Odoo pt/pb grid integers (0, 4, or multiples of 8 from 8 to 256)"
             )
     for edge, value in spacing.items():
-        pattern = _SPACING_CLASS_PATTERNS[edge]
-        prefix = _SPACING_EDGE_PREFIXES[edge]
-        old_classes = [tok for tok in _classes(element) if pattern.match(tok)]
-        _set_classes(element, old_classes, False)
-        _set_style(element, f"padding-{edge}", "")
-        _set_classes(element, [f"{prefix}{value}"], True)
+        pattern = SPACING_CLASS_PATTERNS[edge]
+        prefix = SPACING_EDGE_PREFIXES[edge]
+        old_classes = [tok for tok in element_classes(element) if pattern.match(tok)]
+        set_classes(element, old_classes, False)
+        set_style(element, f"padding-{edge}", "")
+        set_classes(element, [f"{prefix}{value}"], True)
     return dict(spacing)
 
 
-def _is_legal_inside_target(
+def is_legal_inside_target(
     source: etree._Element,
     target: etree._Element,
     catalog: etree._Element | None,
@@ -109,10 +108,10 @@ def _is_legal_inside_target(
     if target.get("data-oe-type") == "html":
         return True
     if catalog is None:
-        return "nav" == str(target.tag).casefold() or "oe_structure" in _classes(target)
+        return "nav" == str(target.tag).casefold() or "oe_structure" in element_classes(target)
     if any(
-        _selector_matches(catalog, source, str(option.get("data-selector") or ""))
-        and _selector_matches(catalog, target, str(option.get("data-drop-in") or ""))
+        selector_matches(catalog, source, str(option.get("data-selector") or ""))
+        and selector_matches(catalog, target, str(option.get("data-drop-in") or ""))
         for option in catalog.xpath('.//*[@id="snippet_options"]//*[@data-drop-in]')
     ):
         return True
@@ -120,10 +119,10 @@ def _is_legal_inside_target(
     # data-drop-near="p, h1, h2, h3, ..." allowing insertion inside containers with such children.
     children = [c for c in target if isinstance(c.tag, str)]
     for option in catalog.xpath('.//*[@id="snippet_options"]//*[@data-drop-near]'):
-        if not _selector_matches(catalog, source, str(option.get("data-selector") or "")):
+        if not selector_matches(catalog, source, str(option.get("data-selector") or "")):
             continue
         drop_near = str(option.get("data-drop-near") or "")
-        if any(_selector_matches(catalog, child, drop_near) for child in children):
+        if any(selector_matches(catalog, child, drop_near) for child in children):
             return True
     return False
 
@@ -160,45 +159,15 @@ def insert_snippet_element(
         elif placement == "after":
             parent.insert(parent.index(target) + 1, source)
         elif placement == "inside":
-            if not _is_legal_inside_target(source, target, catalog):
+            if not is_legal_inside_target(source, target, catalog):
                 raise WebsiteError(
                     f"Odoo does not expose a legal inside insertion zone for {target_snippet!r}"
                 )
-            _insert_child_at(target, source, position)
+            insert_child_at(target, source, position)
         else:
             raise WebsiteError(f"unknown placement {placement!r}")
     matches = wrap.xpath('.//*[@data-snippet=$snippet]', snippet=snippet)
     return source, matches.index(source)
-
-
-def _replace_contents(element: etree._Element, fragment: etree._Element) -> None:
-    for child in list(element):
-        element.remove(child)
-    element.text = fragment.text
-    for child in list(fragment):
-        fragment.remove(child)
-        element.append(child)
-
-
-def _safe_web_url(value: Any) -> str:
-    url = str(value).strip()
-    if not url or re.search(r"[\x00-\x1f\x7f]", url):
-        raise WebsiteError("URLs must be non-empty and must not contain control characters")
-    try:
-        scheme = urlsplit(url).scheme.casefold()
-    except ValueError as exc:
-        raise WebsiteError("URL is malformed") from exc
-    if scheme in {"javascript", "data", "file", "vbscript"}:
-        raise WebsiteError("URLs must not use executable or local-resource schemes")
-    return url
-
-
-def _safe_inline_html_url(value: str) -> str:
-    url = _safe_web_url(value)
-    scheme = urlsplit(url).scheme.casefold()
-    if scheme and scheme not in {"http", "https", "mailto", "tel"}:
-        raise WebsiteError("Inline HTML links must use HTTP(S), mailto, tel, or a relative URL")
-    return url
 
 
 def edit_snippet_elements(
@@ -210,11 +179,11 @@ def edit_snippet_elements(
     remove_items: list[str] | None,
     background_images: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    text_elements = _text_element_map(snippet)
-    current_links = _link_element_map(snippet)
-    current_images = _image_element_map(snippet)
-    current_background_images = _background_image_map(snippet)
-    item_map = _repeatable_item_map(snippet)
+    text_elements = text_element_map(snippet)
+    current_links = link_element_map(snippet)
+    current_images = image_element_map(snippet)
+    current_background_images = background_image_map(snippet)
+    item_map = repeatable_item_map(snippet)
 
     unknown_text = set(texts or {}) - set(text_elements)
     if unknown_text:
@@ -251,11 +220,11 @@ def edit_snippet_elements(
         raise WebsiteError(f"unknown repeatable item(s): {sorted(unknown_rem)}")
 
     for field_id, value in (texts or {}).items():
-        fragment = parse_inline_html(value, _safe_inline_html_url)
-        _replace_contents(text_elements[field_id], fragment)
+        fragment = parse_inline_html(value, safe_inline_html_url)
+        replace_contents(text_elements[field_id], fragment)
 
     for field_id, value in (links or {}).items():
-        current_links[field_id].set("href", _safe_web_url(value))
+        current_links[field_id].set("href", safe_web_url(value))
 
     for field_id, value in (images or {}).items():
         url = str(value).strip()
@@ -265,18 +234,17 @@ def edit_snippet_elements(
 
     for field_id, value in (background_images or {}).items():
         if value == "":
-            _apply_background_image(current_background_images[field_id], "")
+            apply_background_image(current_background_images[field_id], "")
             continue
-        url = _validate_bg_image_url(value)
+        url = validate_bg_image_url(value)
         css_url = url.replace("\\", "\\\\").replace('"', '\\"')
         target_bg = current_background_images[field_id]
-        if "oe_img_bg" not in _classes(target_bg) and _style_value(target_bg.get("style"), "background-image") is None:
-            _set_classes(target_bg, ["oe_img_bg", "o_bg_img_center"], True)
-        _set_style(
-            target_bg,
-            "background-image",
-            f'url("{css_url}")',
-        )
+        if (
+            "oe_img_bg" not in element_classes(target_bg)
+            and style_value(target_bg.get("style"), "background-image") is None
+        ):
+            set_classes(target_bg, ["oe_img_bg", "o_bg_img_center"], True)
+        set_style(target_bg, "background-image", f'url("{css_url}")')
 
     for item_id in reversed(remove_items or []):
         element = removable_map[item_id]
@@ -284,7 +252,9 @@ def edit_snippet_elements(
         if parent is not None and element is not snippet:
             parent.remove(element)
     for item_id in sorted(
-        duplicate_items or [], key=lambda value: item_map[value].getparent().index(item_map[value]), reverse=True
+        duplicate_items or [],
+        key=lambda value: item_map[value].getparent().index(item_map[value]),
+        reverse=True,
     ):
         element = item_map[item_id]
         parent = element.getparent()
@@ -305,21 +275,21 @@ def set_text_alignment(
     """Set Bootstrap text alignment classes on semantic text fields of a snippet."""
     if not text_align:
         raise WebsiteError("text_align must not be empty")
-    text_elements = _text_element_map(snippet)
+    text_elements = text_element_map(snippet)
     unknown = set(text_align) - set(text_elements)
     if unknown:
         raise WebsiteError(f"unknown text field(s) for text_align: {sorted(unknown)}")
-    all_align = list(_TEXT_ALIGN_CLASSES.values()) + ["text-left", "text-right"]
+    all_align = list(TEXT_ALIGN_CLASSES.values()) + ["text-left", "text-right"]
     applied: dict[str, str] = {}
     for field_id, align in text_align.items():
-        if align not in _TEXT_ALIGN_CLASSES:
+        if align not in TEXT_ALIGN_CLASSES:
             raise WebsiteError(
-                f"invalid alignment {align!r}; choose one of {sorted(_TEXT_ALIGN_CLASSES)}"
+                f"invalid alignment {align!r}; choose one of {sorted(TEXT_ALIGN_CLASSES)}"
             )
         el = text_elements[field_id]
-        _set_classes(el, all_align, False)
-        _set_classes(el, [_TEXT_ALIGN_CLASSES[align]], True)
-        _set_style(el, "text-align", "")
+        set_classes(el, all_align, False)
+        set_classes(el, [TEXT_ALIGN_CLASSES[align]], True)
+        set_style(el, "text-align", "")
         applied[field_id] = align
     return applied
 
@@ -331,25 +301,21 @@ def set_text_styles(
     """Set Odoo/Bootstrap typography utility classes on semantic text fields."""
     if not text_styles:
         raise WebsiteError("text_styles must not be empty")
-    text_elements = _text_element_map(snippet)
+    text_elements = text_element_map(snippet)
     unknown = set(text_styles) - set(text_elements)
     if unknown:
         raise WebsiteError(f"unknown text field(s) for text_styles: {sorted(unknown)}")
     applied: dict[str, str] = {}
     for field_id, style_name in text_styles.items():
-        if style_name not in _TEXT_STYLE_CLASSES:
+        if style_name not in TEXT_STYLE_CLASSES:
             raise WebsiteError(
-                f"invalid text style {style_name!r}; choose one of {sorted(_TEXT_STYLE_CLASSES)}"
+                f"invalid text style {style_name!r}; choose one of {sorted(TEXT_STYLE_CLASSES)}"
             )
         el = text_elements[field_id]
-        _set_classes(el, _ALL_TEXT_STYLE_CLASSES, False)
-        _set_classes(el, _TEXT_STYLE_CLASSES[style_name], True)
+        set_classes(el, ALL_TEXT_STYLE_CLASSES, False)
+        set_classes(el, TEXT_STYLE_CLASSES[style_name], True)
         applied[field_id] = style_name
     return applied
-
-
-_ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"})
-_STRUCTURAL_LINK_CLASSES = frozenset({"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"})
 
 
 def set_text_tags(
@@ -359,23 +325,23 @@ def set_text_tags(
     """Change block-level HTML tags of semantic text fields (matching Odoo's block-format dropdown)."""
     if not text_tags:
         raise WebsiteError("text_tags must not be empty")
-    text_elements = _text_element_map(snippet)
+    text_elements = text_element_map(snippet)
     unknown = set(text_tags) - set(text_elements)
     if unknown:
         raise WebsiteError(f"unknown text field(s) for text_tags: {sorted(unknown)}")
     applied: dict[str, str] = {}
     for field_id, tag_name in text_tags.items():
-        if tag_name not in _ALLOWED_BLOCK_TAGS:
+        if tag_name not in ALLOWED_BLOCK_TAGS:
             raise WebsiteError(
-                f"invalid text tag {tag_name!r}; choose one of {sorted(_ALLOWED_BLOCK_TAGS)}"
+                f"invalid text tag {tag_name!r}; choose one of {sorted(ALLOWED_BLOCK_TAGS)}"
             )
         el = text_elements[field_id]
-        if el.tag.casefold() not in _ALLOWED_BLOCK_TAGS:
+        if el.tag.casefold() not in ALLOWED_BLOCK_TAGS:
             raise WebsiteError(
                 f"text field {field_id!r} (<{el.tag}>) is not a block text element"
             )
         el.tag = tag_name
-        _set_classes(el, _ALL_TEXT_STYLE_CLASSES, False)
+        set_classes(el, ALL_TEXT_STYLE_CLASSES, False)
         applied[field_id] = tag_name
     return applied
 
@@ -387,15 +353,17 @@ def set_link_classes(
     """Set allowlisted Odoo/Bootstrap button and link classes on semantic link fields."""
     if not link_classes:
         raise WebsiteError("link_classes must not be empty")
-    link_elements = _link_element_map(snippet)
+    link_elements = link_element_map(snippet)
     unknown = set(link_classes) - set(link_elements)
     if unknown:
         raise WebsiteError(f"unknown link field(s) for link_classes: {sorted(unknown)}")
     applied: dict[str, str] = {}
     for field_id, raw_classes in link_classes.items():
         el = link_elements[field_id]
-        preserved = [t for t in str(el.get("class") or "").split() if t in _STRUCTURAL_LINK_CLASSES]
-        filtered = _filter_classes(raw_classes, _ALLOWED_LINK_CLASSES)
+        preserved = [
+            t for t in str(el.get("class") or "").split() if t in STRUCTURAL_LINK_CLASSES
+        ]
+        filtered = filter_classes(raw_classes, ALLOWED_LINK_CLASSES)
         combined = list(dict.fromkeys([*preserved, *filtered]))
         if combined:
             el.set("class", " ".join(combined))

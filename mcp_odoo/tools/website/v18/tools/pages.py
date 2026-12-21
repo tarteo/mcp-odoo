@@ -9,8 +9,8 @@ from pydantic import Field
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
-from . import context
-from .context import PageId, PageUrl, WebsiteId
+from ..services import rpc, views
+from .params import PageId, PageUrl, WebsiteId
 
 
 @tool_name("list_pages")
@@ -24,18 +24,25 @@ def list_pages(
     """List website pages and publication state for use by page and snippet tools."""
     if limit < 1 or limit > 500:
         raise ValueError("limit must be between 1 and 500")
-    resolved = context._resolve_website_id(website_id, database)
+    resolved = views.resolve_website_id(website_id, database)
     domain: list[Any] = ["|", ("website_id", "=", resolved), ("website_id", "=", False)]
     if search:
         domain += ["|", ("name", "ilike", search), ("url", "ilike", search)]
-    pages = context._call(
+    pages = rpc.call(
         "website.page",
         "search_read",
         [domain],
         {
             "fields": [
-                "id", "name", "url", "website_id", "website_published",
-                "website_indexed", "is_in_menu", "header_visible", "footer_visible",
+                "id",
+                "name",
+                "url",
+                "website_id",
+                "website_published",
+                "website_indexed",
+                "is_in_menu",
+                "header_visible",
+                "footer_visible",
             ],
             "limit": limit,
             "order": "website_id desc, url",
@@ -48,18 +55,24 @@ def list_pages(
 @tool_name("create_page")
 @odoo_versions("18.0")
 def create_page(
-    name: Annotated[str, Field(description="Page name. Odoo slugifies it into the initial URL as the New Page dialog does.")],
+    name: Annotated[
+        str,
+        Field(description="Page name. Odoo slugifies it into the initial URL as the New Page dialog does."),
+    ],
     website_id: WebsiteId = None,
     add_menu: bool = False,
     published: bool = False,
-    template: Annotated[str, Field(description="Odoo page template XML ID. Defaults to the blank website page template.")] = "website.default_page",
+    template: Annotated[
+        str,
+        Field(description="Odoo page template XML ID. Defaults to the blank website page template."),
+    ] = "website.default_page",
     database: Database = None,
 ) -> dict:
     """Create a website page through website.new_page; snippets are added later with insert_snippet rather than raw arch HTML."""
     if not name.strip():
         raise ValueError("name must not be empty")
-    resolved = context._resolve_website_id(website_id, database)
-    result = context._call_public(
+    resolved = views.resolve_website_id(website_id, database)
+    result = rpc.call_public(
         "website",
         "new_page",
         None,
@@ -76,16 +89,16 @@ def create_page(
         raise ValueError("Odoo did not return the created website page")
     page_id = int(result["page_id"])
     if published:
-        page = context._read_one("website.page", page_id, ["website_published"], database)
+        page = rpc.read_one("website.page", page_id, ["website_published"], database)
         if not page["website_published"]:
-            context._call_public(
+            rpc.call_public(
                 "website.page",
                 "website_publish_button",
                 [page_id],
                 {"context": {"website_id": resolved}},
                 database,
             )
-    page = context._read_one(
+    page = rpc.read_one(
         "website.page",
         page_id,
         ["id", "name", "url", "website_id", "view_id", "website_published"],
@@ -105,15 +118,15 @@ def edit_page(
     database: Database = None,
 ) -> dict:
     """Edit a website page's name and URL; page content remains snippet-only."""
-    page = context._page_record(page_id, page_url, website_id, database)
+    page = views.page_record(page_id, page_url, website_id, database)
     values: dict[str, Any] = {}
     for key, value in {"name": name, "url": url}.items():
         if value is not None:
             values[key] = value
     if not values:
         raise ValueError("provide at least one page property to edit")
-    context._call("website.page", "write", [[page["id"]], values], {}, database)
-    updated = context._page_record(int(page["id"]), None, website_id, database)
+    rpc.call("website.page", "write", [[page["id"]], values], {}, database)
+    updated = views.page_record(int(page["id"]), None, website_id, database)
     return {"page": updated}
 
 
@@ -130,12 +143,12 @@ def delete_page(
     database: Database = None,
 ) -> dict:
     """Delete a website page through website.page.unlink with Copy-On-Unlink website context."""
-    page = context._page_record(page_id, page_url, website_id, database)
-    page_website_id = context._m2o_id(page.get("website_id"))
+    page = views.page_record(page_id, page_url, website_id, database)
+    page_website_id = rpc.m2o_id(page.get("website_id"))
     if website_id is not None and page_website_id not in (None, website_id):
         raise ValueError("the selected page belongs to a different website")
-    resolved_website_id = context._resolve_website_id(page_website_id or website_id, database)
-    website = context._read_one("website", resolved_website_id, ["homepage_url"], database)
+    resolved_website_id = views.resolve_website_id(page_website_id or website_id, database)
+    website = rpc.read_one("website", resolved_website_id, ["homepage_url"], database)
     homepage_url = (website.get("homepage_url") or "/").rstrip("/") or "/"
     if not allow_homepage and page["url"] == homepage_url:
         raise ValueError(
@@ -147,8 +160,8 @@ def delete_page(
         "url": page["url"],
         "website_id": page.get("website_id"),
     }
-    with context._editor_lock(resolved_website_id, page["url"], database):
-        context._call(
+    with rpc.editor_lock(resolved_website_id, page["url"], database):
+        rpc.call(
             "website.page",
             "unlink",
             [[deleted_page["id"]]],
@@ -169,25 +182,25 @@ def _set_page_published(
     website_id: int | None,
     database: str | None,
 ) -> dict:
-    page = context._page_record(page_id, page_url, website_id, database)
+    page = views.page_record(page_id, page_url, website_id, database)
     current = bool(page["website_published"])
     if current != published:
-        context._call_public(
+        rpc.call_public(
             "website.page",
             "website_publish_button",
             [int(page["id"])],
             {
                 "context": {
                     "website_id": (
-                        context._m2o_id(page.get("website_id"))
+                        rpc.m2o_id(page.get("website_id"))
                         or website_id
-                        or context._resolve_website_id(None, database)
+                        or views.resolve_website_id(None, database)
                     )
                 }
             },
             database,
         )
-    page = context._read_one(
+    page = rpc.read_one(
         "website.page",
         int(page["id"]),
         ["id", "name", "url", "website_id", "website_published", "website_url"],
@@ -234,27 +247,35 @@ def optimize_seo(
     database: Database = None,
 ) -> dict:
     """Apply explicit SEO dialog fields to a page: title, description, keywords, social image, and indexing."""
-    page = context._page_record(page_id, page_url, website_id, database)
+    page = views.page_record(page_id, page_url, website_id, database)
     values: dict[str, Any] = {}
     if title is not None:
         values["website_meta_title"] = title
     if description is not None:
         values["website_meta_description"] = description
     if keywords is not None:
-        values["website_meta_keywords"] = ", ".join(keywords) if isinstance(keywords, list) else keywords
+        values["website_meta_keywords"] = (
+            ", ".join(keywords) if isinstance(keywords, list) else keywords
+        )
     if social_image_url is not None:
         values["website_meta_og_img"] = social_image_url
     if indexed is not None:
         values["website_indexed"] = indexed
     if not values:
         raise ValueError("provide at least one SEO field")
-    context._call("website.page", "write", [[page["id"]], values], {}, database)
-    updated = context._read_one(
+    rpc.call("website.page", "write", [[page["id"]], values], {}, database)
+    updated = rpc.read_one(
         "website.page",
         int(page["id"]),
         [
-            "id", "name", "url", "website_meta_title", "website_meta_description",
-            "website_meta_keywords", "website_meta_og_img", "website_indexed",
+            "id",
+            "name",
+            "url",
+            "website_meta_title",
+            "website_meta_description",
+            "website_meta_keywords",
+            "website_meta_og_img",
+            "website_indexed",
         ],
         database,
     )

@@ -1,7 +1,6 @@
 import base64
 import inspect
 import unittest
-from importlib import import_module
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -10,8 +9,10 @@ from mcp_odoo.website_html import serialize_inner_html
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
+from mcp_odoo.tools.website.v18 import api as website_api
+from mcp_odoo.tools.website.v18 import services as website_services
+from mcp_odoo.tools.website.v18 import tools as website_18
 
-website_api = import_module("mcp_odoo.tools.website.18.api")
 WebsiteError = website_api.WebsiteError
 apply_local_customize_options = website_api.apply_local_customize_options
 customize_option_definitions = website_api.customize_option_definitions
@@ -21,7 +22,6 @@ snippet_descriptions = website_api.snippet_descriptions
 set_device_visibility = website_api.set_device_visibility
 set_snippet_spacing = website_api.set_snippet_spacing
 
-website_18 = import_module("mcp_odoo.tools.website.18.tools")
 add_language = website_18.add_language
 add_menu = website_18.add_menu
 create_page = website_18.create_page
@@ -115,10 +115,10 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         png = b"\x89PNG\r\n\x1a\nimage-data"
         encoded = base64.b64encode(png).decode("ascii")
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as raw_call,
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={
                     "id": 1,
                     "name": "Example",
@@ -164,11 +164,11 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         }
         response.read.return_value = png
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.site.urlopen", return_value=response),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.media.urlopen", return_value=response),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as raw_call,
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 1, "name": "Site", "domain": "", "logo": encoded, "favicon": encoded},
             ),
         ):
@@ -182,12 +182,12 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         self.assertEqual(raw_call.call_args.args[2][1]["favicon"], encoded)
 
     def test_edit_website_rejects_invalid_or_oversized_images(self) -> None:
-        with patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1):
+        with patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1):
             with self.assertRaisesRegex(ValueError, "recognized image"):
                 edit_website(website_id=1, logo=base64.b64encode(b"not an image").decode())
             with patch(
-                "mcp_odoo.tools.website._website_18.site._download_website_image",
-                return_value=b"x" * (website_18._MAX_WEBSITE_IMAGE_BYTES + 1),
+                "mcp_odoo.tools.website.v18.services.media.download_website_image",
+                return_value=b"x" * (website_services.media.MAX_WEBSITE_IMAGE_BYTES + 1),
             ):
                 with self.assertRaisesRegex(ValueError, "exceeds"):
                     edit_website(website_id=1, logo="https://cdn.example.com/logo.png")
@@ -201,10 +201,10 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_edit_website_updates_default_language_when_enabled(self) -> None:
         fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=[[fr], True]) as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", side_effect=[[fr], True]) as raw_call,
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 side_effect=[
                     {"id": 1, "language_ids": [1, 12]},
                     {"id": 1, "name": "Example", "domain": "", "default_lang_id": [12, "French / Français"]},
@@ -223,10 +223,10 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_edit_website_rejects_default_language_not_on_website(self) -> None:
         fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[fr]),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[fr]),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 1, "language_ids": [1]},
             ),
         ):
@@ -237,12 +237,12 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         en = {"id": 1, "name": "English (US)", "code": "en_US", "url_code": "en", "active": True}
         fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 1, "name": "Site", "language_ids": [1], "default_lang_id": [1, "English (US)"]},
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[en, fr]),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[en, fr]),
         ):
             result = list_languages(website_id=1)
 
@@ -258,20 +258,20 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         fr_active = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
         fr_inactive = {**fr_active, "active": False}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[fr_inactive]),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[fr_inactive]),
         ):
             with self.assertRaisesRegex(ValueError, "activate_language"):
                 add_language("fr_FR", website_id=1)
 
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
             patch(
-                "mcp_odoo.tools.website._website_18.context._call",
+                "mcp_odoo.tools.website.v18.services.rpc.call",
                 side_effect=[[fr_active], True, [en, fr_active]],
             ) as raw_call,
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 side_effect=[
                     {"id": 1, "language_ids": [1], "default_lang_id": [1, "English (US)"]},
                     {"id": 1, "language_ids": [1, 12], "default_lang_id": [1, "English (US)"]},
@@ -291,10 +291,10 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
         en = {"id": 1, "name": "English (US)", "code": "en_US", "url_code": "en", "active": True}
         fr = {"id": 12, "name": "French / Français", "code": "fr_FR", "url_code": "fr", "active": True}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[en]),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[en]),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 1, "language_ids": [1], "default_lang_id": [1, "English (US)"]},
             ),
         ):
@@ -302,10 +302,10 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
                 remove_language("en_US", website_id=1)
 
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[en]),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[en]),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 1, "language_ids": [1, 12], "default_lang_id": [1, "English (US)"]},
             ),
         ):
@@ -313,13 +313,13 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
                 remove_language("en_US", website_id=1)
 
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
             patch(
-                "mcp_odoo.tools.website._website_18.context._call",
+                "mcp_odoo.tools.website.v18.services.rpc.call",
                 side_effect=[[en], [fr], True, [fr]],
             ) as raw_call,
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 side_effect=[
                     {"id": 1, "language_ids": [1, 12], "default_lang_id": [1, "English (US)"]},
                     {"id": 1, "language_ids": [12], "default_lang_id": [12, "French / Français"]},
@@ -363,10 +363,10 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
             "sequence": 0,
         }
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.menus._menu_tree", return_value=tree),
-            patch("mcp_odoo.tools.website._website_18.menus._save_menu_tree") as save_tree,
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[created]),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.tools.menus.menu_tree", return_value=tree),
+            patch("mcp_odoo.tools.website.v18.tools.menus.save_menu_tree") as save_tree,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[created]),
         ):
             result = add_menu("About", "/about", position=0, website_id=1)
 
@@ -384,13 +384,13 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
             "website_published": False,
         }
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
             patch(
-                "mcp_odoo.tools.website._website_18.context._call_public",
+                "mcp_odoo.tools.website.v18.services.rpc.call_public",
                 return_value={"page_id": 21, "view_id": 50, "url": "/about"},
             ) as public_call,
-            patch("mcp_odoo.tools.website._website_18.context._read_one", return_value=page),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.read_one", return_value=page),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as raw_call,
         ):
             result = create_page("About", website_id=1)
 
@@ -413,13 +413,13 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_edit_page_updates_only_name_and_url(self) -> None:
         with (
             patch(
-                "mcp_odoo.tools.website._website_18.context._page_record",
+                "mcp_odoo.tools.website.v18.services.views.page_record",
                 side_effect=[
                     {"id": 21, "url": "/old"},
                     {"id": 21, "url": "/new"},
                 ],
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as raw_call,
         ):
             edit_page(page_id=21, url="/new")
 
@@ -434,12 +434,12 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_publish_page_uses_ui_publish_action(self) -> None:
         with (
             patch(
-                "mcp_odoo.tools.website._website_18.context._page_record",
+                "mcp_odoo.tools.website.v18.services.views.page_record",
                 return_value={"id": 21, "website_id": [1, "Main"], "website_published": False},
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call_public") as public_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_public") as public_call,
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 21, "website_published": True},
             ),
         ):
@@ -457,11 +457,11 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_optimize_seo_writes_only_explicit_metadata_fields(self) -> None:
         with (
             patch(
-                "mcp_odoo.tools.website._website_18.context._page_record",
+                "mcp_odoo.tools.website.v18.services.views.page_record",
                 return_value={"id": 21, "url": "/about"},
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
-            patch("mcp_odoo.tools.website._website_18.context._read_one", return_value={"id": 21}),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.read_one", return_value={"id": 21}),
         ):
             optimize_seo(page_id=21, title="About", keywords=["company", "team"], indexed=False)
 
@@ -479,8 +479,8 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
 
     def test_list_pages_uses_a_flat_odoo_domain(self) -> None:
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[]) as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[]) as raw_call,
         ):
             list_pages(website_id=1, search="contact")
         domain = raw_call.call_args.args[2][0]
@@ -489,13 +489,13 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_delete_page_uses_unlink_with_website_context(self) -> None:
         page = {"id": 21, "name": "About", "url": "/about", "website_id": False}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._page_record", return_value=page),
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=2),
+            patch("mcp_odoo.tools.website.v18.services.views.page_record", return_value=page),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=2),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 2, "homepage_url": "/"},
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=True) as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=True) as raw_call,
         ):
             result = delete_page(page_url="/about", website_id=2)
 
@@ -523,8 +523,8 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_delete_page_rejects_mismatched_website_id(self) -> None:
         page = {"id": 21, "name": "About", "url": "/about", "website_id": [1, "Main"]}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._page_record", return_value=page),
-            patch("mcp_odoo.tools.website._website_18.context._call") as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.views.page_record", return_value=page),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as raw_call,
         ):
             with self.assertRaisesRegex(ValueError, "different website"):
                 delete_page(page_id=21, website_id=2)
@@ -533,13 +533,13 @@ class WebsitePageAndMenuToolTests(unittest.TestCase):
     def test_delete_page_protects_homepage_unless_allowed(self) -> None:
         page = {"id": 10, "name": "Home", "url": "/home", "website_id": [1, "Main"]}
         with (
-            patch("mcp_odoo.tools.website._website_18.context._page_record", return_value=page),
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.views.page_record", return_value=page),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={"id": 1, "homepage_url": "/home/"},
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=True) as raw_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=True) as raw_call,
         ):
             with self.assertRaisesRegex(ValueError, "allow_homepage=True"):
                 delete_page(page_id=10)
@@ -709,10 +709,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             </we-select></div></div></root>"""
         )
         with (
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as scss,
-            patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as scss,
+            patch("mcp_odoo.tools.website.v18.services.customize.apply_customize_data") as customize,
         ):
-            applied = website_18._apply_global_customize_options(
+            applied = website_services.customize.apply_global_customize_options(
                 catalog, {"header-template": "Boxed"}, 1, "main"
             )
 
@@ -744,8 +744,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                         data-customize-website-views="website.header_text_element"/>
             </div></div></root>"""
         )
-        with patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize:
-            applied = website_18._apply_global_customize_options(
+        with patch("mcp_odoo.tools.website.v18.services.customize.apply_customize_data") as customize:
+            applied = website_services.customize.apply_global_customize_options(
                 catalog, {"show-hide-text-element": False}, 1, "main"
             )
 
@@ -762,10 +762,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
     def test_customize_data_uses_void_tolerant_calls_for_view_mutations(self) -> None:
         records = [{"id": 12, "key": "website.option", "active": True, "website_id": False}]
         with (
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=records) as rpc,
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as ui_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=records) as rpc,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as ui_call,
         ):
-            website_18._apply_customize_data(
+            website_services.customize.apply_customize_data(
                 True, [], ["website.option"], True, 1, "main"
             )
 
@@ -799,9 +799,9 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             {"id": 21, "key": "website.no_autohide_menu", "active": True, "website_id": False},
             {"id": 99, "key": "website.template_header_sidebar", "active": False, "website_id": [2, "Site 2"]},
         ]
-        with patch("mcp_odoo.tools.website._website_18.context._call") as rpc:
+        with patch("mcp_odoo.tools.website.v18.services.rpc.call") as rpc:
             rpc.side_effect = [records, True, True]
-            website_18._apply_customize_data(
+            website_services.customize.apply_customize_data(
                 True,
                 ["website.template_header_sidebar", "website.no_autohide_menu"],
                 ["website.template_header_default"],
@@ -843,10 +843,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             </we-select></div></div></root>"""
         )
         with (
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as scss,
-            patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as scss,
+            patch("mcp_odoo.tools.website.v18.services.customize.apply_customize_data") as customize,
         ):
-            website_18._apply_global_customize_options(
+            website_services.customize.apply_global_customize_options(
                 catalog, {"header-template": "'sidebar'"}, 1, "main"
             )
 
@@ -871,16 +871,16 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
 
     def test_mega_menu_region_keys_are_validated(self) -> None:
-        self.assertEqual(website_18._mega_menu_id("o_mega_menu_42"), 42)
+        self.assertEqual(website_services.regions.mega_menu_id("o_mega_menu_42"), 42)
         with self.assertRaisesRegex(ValueError, "invalid mega-menu"):
-            website_18._mega_menu_id("o_mega_menu_not-an-id")
+            website_services.regions.mega_menu_id("o_mega_menu_not-an-id")
 
     def test_page_view_save_uses_odoo_editor_contract(self) -> None:
         root = parse_view_arch(
             '<t><div id="wrap" class="oe_structure"><section data-snippet="s_text_block"><p>Hello</p></section></div></t>'
         )
-        with patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as save:
-            website_18._save_page_view(50, root, 1, "test-odoo-mcp")
+        with patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as save:
+            website_services.views.save_page_view(50, root, 1, "test-odoo-mcp")
 
         save.assert_called_once_with(
             "ir.ui.view",
@@ -898,11 +898,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         listed = [{"name": "Team", "key": "s_company_team_detail", "kind": "snippet"}]
         with (
             patch(
-                "mcp_odoo.tools.website._website_18.context._editor_target",
+                "mcp_odoo.tools.website.v18.services.views.editor_target",
                 return_value=(1, "/", None),
             ),
             patch(
-                "mcp_odoo.tools.website._website_18.context._list_snippets",
+                "mcp_odoo.tools.website.v18.services.catalog.list_snippets",
                 return_value=listed,
             ) as mock_list,
         ):
@@ -922,20 +922,20 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         catalog = MagicMock()
         with (
             patch(
-                "mcp_odoo.tools.website._website_18.context._editor_target",
+                "mcp_odoo.tools.website.v18.services.views.editor_target",
                 return_value=(1, "/about", page),
             ),
             patch(
-                "mcp_odoo.tools.website._website_18.context._render_snippet_catalog",
+                "mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog",
                 return_value=catalog,
             ) as mock_render_catalog,
             patch(
-                "mcp_odoo.tools.website._website_18.context._snippet_source_from_catalog",
+                "mcp_odoo.tools.website.v18.services.catalog.snippet_source_from_catalog",
                 return_value=source,
             ) as mock_source,
-            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._page_view_arch", return_value=(50, root)),
-            patch("mcp_odoo.tools.website._website_18.context._save_page_view") as save_view,
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.views.page_view_arch", return_value=(50, root)),
+            patch("mcp_odoo.tools.website.v18.services.views.save_page_view") as save_view,
         ):
             result = insert_snippet(
                 "s_text_block",
@@ -966,10 +966,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         )
         with (
             patch(
-                "mcp_odoo.tools.website._website_18.context._editor_target",
+                "mcp_odoo.tools.website.v18.services.views.editor_target",
                 return_value=(1, "/about", page),
             ),
-            patch("mcp_odoo.tools.website._website_18.context._page_view_arch", return_value=(50, root)),
+            patch("mcp_odoo.tools.website.v18.services.views.page_view_arch", return_value=(50, root)),
         ):
             result = list_page_snippets(page_id=21)
 
@@ -1215,14 +1215,14 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
     def test_switch_theme_uses_the_odoo_choose_theme_action(self) -> None:
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
             patch(
-                "mcp_odoo.tools.website._website_18.themes._available_themes",
+                "mcp_odoo.tools.website.v18.tools.themes.available_themes",
                 return_value=[
                     {"id": 45, "name": "theme_test", "shortdesc": "Theme Test", "state": "uninstalled"}
                 ],
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call_public", return_value={"type": "ir.actions.act_window"}) as public_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_public", return_value={"type": "ir.actions.act_window"}) as public_call,
         ):
             result = switch_theme("theme_test", website_id=1)
 
@@ -1237,8 +1237,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
     def test_set_theme_options_quotes_names_and_uses_ui_scss_files(self) -> None:
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as ui_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as ui_call,
         ):
             result = set_theme_options(
                 variables={"layout": "boxed", "font-size-base": "16px"},
@@ -1262,9 +1262,9 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         scss = "footer { border-top: 1px solid red; }"
         encoded = base64.b64encode(scss.encode("utf-8")).decode("ascii")
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=7),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=7),
             patch(
-                "mcp_odoo.tools.website._website_18.context._call",
+                "mcp_odoo.tools.website.v18.services.rpc.call",
                 return_value=[{"id": 99, "datas": encoded}],
             ) as call_mock,
         ):
@@ -1293,8 +1293,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
     def test_get_custom_scss_returns_empty_string_when_uncustomized(self) -> None:
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=3),
-            patch("mcp_odoo.tools.website._website_18.context._call", return_value=[]),
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=3),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=[]),
         ):
             result = get_custom_scss(database="main")
 
@@ -1311,8 +1311,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
     def test_set_custom_scss_replaces_fixed_asset_for_selected_website(self) -> None:
         scss = "footer { border-top: 1px solid red; }"
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=7),
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as ui_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=7),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as ui_call,
         ):
             result = set_custom_scss(scss, website_id=7, database="main")
 
@@ -1338,8 +1338,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
     def test_set_theme_options_serializes_scss_lists_such_as_google_fonts(self) -> None:
         with (
-            patch("mcp_odoo.tools.website._website_18.context._resolve_website_id", return_value=1),
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as ui_call,
+            patch("mcp_odoo.tools.website.v18.services.views.resolve_website_id", return_value=1),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as ui_call,
         ):
             result = set_theme_options(
                 variables={"google-fonts": ["Inter", "Inter Tight"], "font": "Inter"},
@@ -1517,10 +1517,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             </div></div></root>"""
         )
         with (
-            patch("mcp_odoo.tools.website._website_18.context._call_ui_void") as scss,
-            patch("mcp_odoo.tools.website._website_18.customize._apply_customize_data") as customize,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call_ui_void") as scss,
+            patch("mcp_odoo.tools.website.v18.services.customize.apply_customize_data") as customize,
         ):
-            website_18._apply_global_customize_options(
+            website_services.customize.apply_global_customize_options(
                 catalog,
                 {
                     "footer": "rgba(0, 0, 0, 0.5)",
@@ -1583,11 +1583,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
         catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
-            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
-            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call),
-            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", side_effect=fake_call),
+            patch("mcp_odoo.tools.website.v18.services.views.save_view_section") as save_section,
         ):
             header_slots = website_18.list_page_snippets(region="header")["snippets"]
             self.assertEqual(
@@ -1640,14 +1640,14 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '</div></root>'
         )
         with (
-            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
-            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
             patch(
-                "mcp_odoo.tools.website._website_18.context._active_footer_view",
+                "mcp_odoo.tools.website.v18.services.regions.active_footer_view",
                 return_value=(91, footer_root, footer_root.xpath(".//div[@id='footer']")[0]),
             ),
-            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+            patch("mcp_odoo.tools.website.v18.services.views.save_view_section") as save_section,
         ):
             res = website_18.edit_footer(
                 occurrence=0,
@@ -1661,17 +1661,17 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertIn("col-12", col_cls)
 
         with (
-            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
-            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
             patch(
-                "mcp_odoo.tools.website._website_18.context._read_one",
+                "mcp_odoo.tools.website.v18.services.rpc.read_one",
                 return_value={
                     "mega_menu_content": '<section class="s_mega_menu"><h4>Title</h4><a href="#">Old</a></section>',
                     "mega_menu_classes": "",
                 },
             ),
-            patch("mcp_odoo.tools.website._website_18.context._call") as rpc_call,
+            patch("mcp_odoo.tools.website.v18.services.rpc.call") as rpc_call,
         ):
             mm_res = website_18.edit_mega_menu(
                 menu_id=24,
@@ -1741,8 +1741,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             {"id": 4, "url": "/", "website_id": [1, "Site A"]},
             {"id": 2, "url": "/", "website_id": False},
         ]
-        with patch("mcp_odoo.tools.website._website_18.context._call", return_value=cow_records):
-            chosen = website_18.context._page_record(None, "/", None, None)
+        with patch("mcp_odoo.tools.website.v18.services.rpc.call", return_value=cow_records):
+            chosen = website_services.views.page_record(None, "/", None, None)
         self.assertEqual(chosen["id"], 4)
 
     def test_structural_slots_resolve_hardcoded_and_explicit_custom_views_via_rpc(self) -> None:
@@ -1845,11 +1845,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
 
         catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
-            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
-            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call),
-            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", side_effect=fake_call),
+            patch("mcp_odoo.tools.website.v18.services.views.save_view_section") as save_section,
         ):
             header_slots = website_18.list_page_snippets(region="header")["snippets"]
             self.assertEqual(
@@ -1939,11 +1939,11 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             return []
 
         with (
-            patch("mcp_odoo.tools.website._website_18.context._editor_target", return_value=(1, "/", None)),
-            patch("mcp_odoo.tools.website._website_18.context._render_snippet_catalog", return_value=catalog),
-            patch("mcp_odoo.tools.website._website_18.context._template_renderer"),
-            patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call),
-            patch("mcp_odoo.tools.website._website_18.context._save_view_section") as save_section,
+            patch("mcp_odoo.tools.website.v18.services.views.editor_target", return_value=(1, "/", None)),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.rpc.call", side_effect=fake_call),
+            patch("mcp_odoo.tools.website.v18.services.views.save_view_section") as save_section,
         ):
             listed = website_18.list_customize_options(snippet="o_footer")["options"]
             self.assertEqual([opt["id"] for opt in listed], ["footer_scrolltop_opt", "scrolltop_align"])
@@ -1971,8 +1971,8 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 {"id": 412, "key": "theme.footer", "website_id": [1, "Site A"], "active": True, "arch": footer_arch},
             ]
 
-        with patch("mcp_odoo.tools.website._website_18.context._call", side_effect=fake_call):
-            view_id, _, footer_el = website_18.context._active_footer_view(1, None)
+        with patch("mcp_odoo.tools.website.v18.services.rpc.call", side_effect=fake_call):
+            view_id, _, footer_el = website_services.regions.active_footer_view(1, None)
         self.assertEqual(view_id, 412)
         self.assertEqual(footer_el.get("id"), "footer")
 

@@ -10,8 +10,8 @@ from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
 from ..api import edit_snippet_elements, set_link_classes
-from . import context, customize, snippets
-from .context import (
+from ..services import catalog, customize, mutations, regions, rpc, views
+from .params import (
     BackgroundImagesParam,
     DeviceVisibilityParam,
     DuplicateItemsParam,
@@ -35,15 +35,14 @@ def _resolve_dynamic_slot(
     slot_key: str | None,
     website: int,
     database: str | None,
-    page_url: str = "/",
-) -> context.StructuralSlot:
+) -> regions.StructuralSlot:
     if slot_key is not None:
-        selected = context._find_structural_slot_by_key(region, slot_key, website, database)
+        selected = regions.find_structural_slot_by_key(region, slot_key, website, database)
         if selected is not None:
             return selected
     slots = {
         slot.key: slot
-        for slot in context._discover_structural_slots(region, website, database)
+        for slot in regions.discover_structural_slots(region, website, database)
     }
     if not slots:
         raise ValueError(f"no editable {region} slots were discovered on website {website}")
@@ -57,7 +56,7 @@ def _resolve_dynamic_slot(
 
 
 def _edit_dynamic_slot(
-    slot: context.StructuralSlot,
+    slot: regions.StructuralSlot,
     website: int,
     database: str | None,
     *,
@@ -67,10 +66,10 @@ def _edit_dynamic_slot(
     duplicate_items: list[str] | None = None,
     remove_items: list[str] | None = None,
 ) -> dict[str, Any]:
-    element = context._load_slot_arch_element(slot, database)
+    element = regions.load_slot_arch_element(slot, database)
     applied_lc = set_link_classes(element, link_classes) if link_classes is not None else None
     res = edit_snippet_elements(element, texts, links, None, duplicate_items, remove_items, None)
-    context._save_view_section(slot.view_id, element, slot.xpath, website, database)
+    views.save_view_section(slot.view_id, element, slot.xpath, website, database)
     out: dict[str, Any] = {"slot": slot.key, "texts": res["texts"]}
     if applied_lc is not None:
         out["link_classes"] = applied_lc
@@ -104,15 +103,17 @@ def edit_header(
     """Edit Odoo 18 website header options and structural header slots through protected APIs."""
     has_slot_edits = any((texts, links, link_classes, duplicate_items, remove_items))
     if not options and not has_slot_edits:
-        raise ValueError("provide options, texts, links, link_classes, duplicate_items, and/or remove_items")
-    website, url, _ = context._editor_target(None, None, website_id, database)
-    with context._editor_lock(website, url, database):
-        catalog = context._render_snippet_catalog(website, database)
-        render_fn = context._template_renderer(website, database)
+        raise ValueError(
+            "provide options, texts, links, link_classes, duplicate_items, and/or remove_items"
+        )
+    website, url, _ = views.editor_target(None, None, website_id, database)
+    with rpc.editor_lock(website, url, database):
+        catalog_doc = catalog.render_snippet_catalog(website, database)
+        render_fn = catalog.template_renderer(website, database)
         applied_opts = (
-            customize._apply_region_customize_options(
+            customize.apply_region_customize_options(
                 "header",
-                catalog,
+                catalog_doc,
                 options,
                 website,
                 database,
@@ -124,7 +125,7 @@ def edit_header(
         )
         slot_result: dict[str, Any] = {"texts": []}
         if has_slot_edits or slot is not None:
-            selected_slot = _resolve_dynamic_slot("header", slot, website, database, url)
+            selected_slot = _resolve_dynamic_slot("header", slot, website, database)
             slot_result = (
                 _edit_dynamic_slot(
                     selected_slot,
@@ -164,7 +165,9 @@ def edit_footer(
     ] = None,
     occurrence: Annotated[
         int | None,
-        Field(description="Zero-based footer block occurrence from list_page_snippets(region='footer') to edit."),
+        Field(
+            description="Zero-based footer block occurrence from list_page_snippets(region='footer') to edit."
+        ),
     ] = None,
     slot: Annotated[
         str | None,
@@ -195,26 +198,47 @@ def edit_footer(
         raise ValueError("provide either occurrence or slot, not both")
     has_block_edits = any(
         (
-            item, texts, links, link_classes, images, background_images,
-            duplicate_items, remove_items, device_visibility, spacing,
-            text_align, text_styles, text_tags,
+            item,
+            texts,
+            links,
+            link_classes,
+            images,
+            background_images,
+            duplicate_items,
+            remove_items,
+            device_visibility,
+            spacing,
+            text_align,
+            text_styles,
+            text_tags,
         )
     )
     if not options and not has_block_edits and slot is None:
         raise ValueError("provide options, slot, or block edits with occurrence")
-    website, url, _ = context._editor_target(None, None, website_id, database)
-    with context._editor_lock(website, url, database):
-        catalog = context._render_snippet_catalog(website, database)
-        render_fn = context._template_renderer(website, database)
+    website, url, _ = views.editor_target(None, None, website_id, database)
+    with rpc.editor_lock(website, url, database):
+        catalog_doc = catalog.render_snippet_catalog(website, database)
+        render_fn = catalog.template_renderer(website, database)
         if slot is not None:
-            if any((item, images, background_images, device_visibility, spacing, text_align, text_styles, text_tags)):
+            if any(
+                (
+                    item,
+                    images,
+                    background_images,
+                    device_visibility,
+                    spacing,
+                    text_align,
+                    text_styles,
+                    text_tags,
+                )
+            ):
                 raise ValueError(
                     "footer slot editing supports options, texts, links, link_classes, duplicate_items, and remove_items only"
                 )
             applied_opts = (
-                customize._apply_region_customize_options(
+                customize.apply_region_customize_options(
                     "footer",
-                    catalog,
+                    catalog_doc,
                     options,
                     website,
                     database,
@@ -224,7 +248,7 @@ def edit_footer(
                 if options
                 else {}
             )
-            selected_slot = _resolve_dynamic_slot("footer", slot, website, database, url)
+            selected_slot = _resolve_dynamic_slot("footer", slot, website, database)
             slot_result = (
                 _edit_dynamic_slot(
                     selected_slot,
@@ -251,20 +275,27 @@ def edit_footer(
                 raise ValueError(
                     "occurrence is required to edit footer block content; pass slot from list_page_snippets(region='footer') for structural slots"
                 )
-            applied_opts = customize._apply_region_customize_options(
+            applied_opts = customize.apply_region_customize_options(
                 "footer",
-                catalog,
+                catalog_doc,
                 options or {},
                 website,
                 database,
                 page_url=url,
                 render_template_fn=render_fn,
             )
-            return {"website_id": website, "page_url": url, "options": applied_opts, "saved": True}
+            return {
+                "website_id": website,
+                "page_url": url,
+                "options": applied_opts,
+                "saved": True,
+            }
 
-        target_el, save_footer = context._open_editable_target("o_footer", occurrence, item, None, website, database)
-        result = snippets._apply_element_mutations(
-            catalog,
+        target_el, save_footer = regions.open_editable_target(
+            "o_footer", occurrence, item, None, website, database
+        )
+        result = mutations.apply_element_mutations(
+            catalog_doc,
             target_el,
             render_template_fn=render_fn,
             options=options,
@@ -310,16 +341,16 @@ def edit_mega_menu(
     """Edit an Odoo 18 website mega menu's template, customize options, or content through website.menu.write."""
     if menu_id < 1:
         raise ValueError("menu_id must be a positive integer")
-    website, url, _ = context._editor_target(None, None, website_id, database)
-    with context._editor_lock(website, url, database):
-        catalog = context._render_snippet_catalog(website, database)
-        target_el, save_mega_menu = context._open_editable_target(
+    website, url, _ = views.editor_target(None, None, website_id, database)
+    with rpc.editor_lock(website, url, database):
+        catalog_doc = catalog.render_snippet_catalog(website, database)
+        target_el, save_mega_menu = regions.open_editable_target(
             f"o_mega_menu_{menu_id}", 0, item, None, website, database
         )
-        result = snippets._apply_element_mutations(
-            catalog,
+        result = mutations.apply_element_mutations(
+            catalog_doc,
             target_el,
-            render_template_fn=context._template_renderer(website, database),
+            render_template_fn=catalog.template_renderer(website, database),
             options=options,
             texts=texts,
             links=links,

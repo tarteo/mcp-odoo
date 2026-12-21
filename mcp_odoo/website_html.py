@@ -134,7 +134,7 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "o_translate_inline",
     }
 ) | _ALLOWED_SPACING_CLASSES | _ALLOWED_GRAYSCALE_CLASSES | _ALLOWED_ANIMATION_CLASSES
-_ALLOWED_LINK_CLASSES = (
+ALLOWED_LINK_CLASSES = (
     frozenset(
         {
             "btn",
@@ -172,7 +172,7 @@ _DROP_CONTENT_TAGS = frozenset(
 _MAX_HTML_LENGTH = 100_000
 
 
-def _filter_classes(raw: str | None, allowed: frozenset[str], *, allow_fa: bool = False) -> list[str]:
+def filter_classes(raw: str | None, allowed: frozenset[str], *, allow_fa: bool = False) -> list[str]:
     result: list[str] = []
     for token in (raw or "").split():
         if token in allowed or (allow_fa and _FA_ICON_CLASS_RE.match(token)):
@@ -234,11 +234,11 @@ def _copy_contents(
                 title = child.get("title")
                 if title is not None:
                     copied.set("title", title)
-                classes = _filter_classes(child.get("class"), _ALLOWED_LINK_CLASSES)
+                classes = filter_classes(child.get("class"), ALLOWED_LINK_CLASSES)
                 if classes:
                     copied.set("class", " ".join(classes))
             elif tag == "span":
-                classes = _filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
+                classes = filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
                 if classes:
                     copied.set("class", " ".join(classes))
                 if "o_animated_text" in classes or "o_animate" in classes:
@@ -250,7 +250,7 @@ def _copy_contents(
                         if zone is not None:
                             copied.set(attr, zone)
             elif tag == "i":
-                classes = _filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
+                classes = filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
                 if classes:
                     copied.set("class", " ".join(classes))
             _copy_contents(child, copied, safe_url)

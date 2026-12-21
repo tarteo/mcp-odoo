@@ -9,12 +9,12 @@ from pydantic import Field
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
-from . import context
-from .context import WebsiteId
+from ..services import rpc, views
+from .params import WebsiteId
 
 
-def _menu_tree(website_id: int, database: str | None) -> dict:
-    tree = context._call_public(
+def menu_tree(website_id: int, database: str | None) -> dict:
+    tree = rpc.call_public(
         "website.menu",
         "get_tree",
         None,
@@ -70,8 +70,10 @@ def _menu_save_data(tree: dict) -> list[dict]:
     return data
 
 
-def _save_menu_tree(website_id: int, tree: dict, to_delete: list[int], database: str | None) -> None:
-    context._call(
+def save_menu_tree(
+    website_id: int, tree: dict, to_delete: list[int], database: str | None
+) -> None:
+    rpc.call(
         "website.menu",
         "save",
         [website_id, {"data": _menu_save_data(tree), "to_delete": to_delete}],
@@ -96,8 +98,8 @@ def _menu_listing(tree: dict) -> list[dict]:
 @odoo_versions("18.0")
 def list_menus(website_id: WebsiteId = None, database: Database = None) -> dict:
     """List the selected website's Odoo menu tree, including IDs, parents, and positions."""
-    resolved = context._resolve_website_id(website_id, database)
-    tree = _menu_tree(resolved, database)
+    resolved = views.resolve_website_id(website_id, database)
+    tree = menu_tree(resolved, database)
     return {"website_id": resolved, "root_menu_id": tree["fields"]["id"], "menus": _menu_listing(tree)}
 
 
@@ -106,8 +108,12 @@ def list_menus(website_id: WebsiteId = None, database: Database = None) -> dict:
 def add_menu(
     name: Annotated[str, Field(description="Menu label shown to website visitors.")],
     url: Annotated[str, Field(description="Internal or external URL, or # for a dropdown container.")],
-    parent_menu_id: Annotated[int | None, Field(description="Parent menu ID; omitted adds to the website's root menu.")] = None,
-    position: Annotated[int | None, Field(description="Zero-based position among siblings; omitted appends.")] = None,
+    parent_menu_id: Annotated[
+        int | None, Field(description="Parent menu ID; omitted adds to the website's root menu.")
+    ] = None,
+    position: Annotated[
+        int | None, Field(description="Zero-based position among siblings; omitted appends.")
+    ] = None,
     new_window: bool = False,
     is_mega_menu: bool = False,
     website_id: WebsiteId = None,
@@ -116,8 +122,8 @@ def add_menu(
     """Add a menu through website.menu.save, matching the Odoo 18 Edit Menu dialog."""
     if not name.strip():
         raise ValueError("name must not be empty")
-    resolved = context._resolve_website_id(website_id, database)
-    tree = _menu_tree(resolved, database)
+    resolved = views.resolve_website_id(website_id, database)
+    tree = menu_tree(resolved, database)
     parent = _find_menu(tree, parent_menu_id) if parent_menu_id is not None else tree
     if parent is None:
         raise ValueError(f"parent menu {parent_menu_id} was not found")
@@ -138,8 +144,8 @@ def add_menu(
         "is_homepage": False,
     }
     parent["children"].insert(len(parent["children"]) if position is None else position, node)
-    _save_menu_tree(resolved, tree, [], database)
-    records = context._call(
+    save_menu_tree(resolved, tree, [], database)
+    records = rpc.call(
         "website.menu",
         "search_read",
         [[
@@ -152,7 +158,11 @@ def add_menu(
     )
     expected_parent = parent["fields"]["id"]
     record = next(
-        (candidate for candidate in records if context._m2o_id(candidate.get("parent_id")) == expected_parent),
+        (
+            candidate
+            for candidate in records
+            if rpc.m2o_id(candidate.get("parent_id")) == expected_parent
+        ),
         records[0] if records else None,
     )
     if record is None:
@@ -164,15 +174,15 @@ def add_menu(
 @odoo_versions("18.0")
 def remove_menu(menu_id: int, website_id: WebsiteId = None, database: Database = None) -> dict:
     """Remove a menu and its descendants, as the Odoo 18 menu dialog does."""
-    resolved = context._resolve_website_id(website_id, database)
-    tree = _menu_tree(resolved, database)
+    resolved = views.resolve_website_id(website_id, database)
+    tree = menu_tree(resolved, database)
     if menu_id == tree["fields"]["id"]:
         raise ValueError("the root website menu cannot be removed")
     node = _remove_menu_node(tree, menu_id)
     if node is None:
         raise ValueError(f"menu {menu_id} was not found")
     deleted = [menu_id, *_descendant_ids(node)]
-    _save_menu_tree(resolved, tree, deleted, database)
+    save_menu_tree(resolved, tree, deleted, database)
     return {"website_id": resolved, "removed_menu_ids": deleted}
 
 
@@ -181,22 +191,28 @@ def remove_menu(menu_id: int, website_id: WebsiteId = None, database: Database =
 def move_menu(
     menu_id: int,
     position: Annotated[int | None, Field(description="New zero-based position among siblings.")] = None,
-    parent_menu_id: Annotated[int | None, Field(description="New parent ID; omitted keeps the current parent.")] = None,
+    parent_menu_id: Annotated[
+        int | None, Field(description="New parent ID; omitted keeps the current parent.")
+    ] = None,
     website_id: WebsiteId = None,
     database: Database = None,
 ) -> dict:
     """Move a menu to a new sibling position and/or parent through website.menu.save."""
     if position is None and parent_menu_id is None:
         raise ValueError("provide position and/or parent_menu_id")
-    resolved = context._resolve_website_id(website_id, database)
-    tree = _menu_tree(resolved, database)
+    resolved = views.resolve_website_id(website_id, database)
+    tree = menu_tree(resolved, database)
     if menu_id == tree["fields"]["id"]:
         raise ValueError("the root website menu cannot be moved")
     node = _find_menu(tree, menu_id)
     if node is None:
         raise ValueError(f"menu {menu_id} was not found")
-    current_parent_id = context._m2o_id(node["fields"].get("parent_id"))
-    new_parent = _find_menu(tree, parent_menu_id) if parent_menu_id is not None else _find_menu(tree, current_parent_id)
+    current_parent_id = rpc.m2o_id(node["fields"].get("parent_id"))
+    new_parent = (
+        _find_menu(tree, parent_menu_id)
+        if parent_menu_id is not None
+        else _find_menu(tree, current_parent_id)
+    )
     if new_parent is None:
         raise ValueError("new parent menu was not found")
     if new_parent is node or _find_menu(node, new_parent["fields"]["id"]):
@@ -206,7 +222,7 @@ def move_menu(
     if index < 0 or index > len(new_parent["children"]):
         raise ValueError(f"position must be between 0 and {len(new_parent['children'])}")
     new_parent["children"].insert(index, node)
-    _save_menu_tree(resolved, tree, [], database)
+    save_menu_tree(resolved, tree, [], database)
     return {
         "website_id": resolved,
         "menu_id": menu_id,
@@ -229,8 +245,8 @@ def edit_menu(
     """Edit menu label, URL, new-window behavior, or mega-menu status through website.menu.save."""
     if all(value is None for value in (name, url, new_window, is_mega_menu)):
         raise ValueError("provide at least one menu field to edit")
-    resolved = context._resolve_website_id(website_id, database)
-    tree = _menu_tree(resolved, database)
+    resolved = views.resolve_website_id(website_id, database)
+    tree = menu_tree(resolved, database)
     node = _find_menu(tree, menu_id)
     if node is None:
         raise ValueError(f"menu {menu_id} was not found")
@@ -244,5 +260,5 @@ def edit_menu(
         node["fields"]["new_window"] = new_window
     if is_mega_menu is not None:
         node["fields"]["is_mega_menu"] = is_mega_menu
-    _save_menu_tree(resolved, tree, [], database)
+    save_menu_tree(resolved, tree, [], database)
     return {"website_id": resolved, "menu": node["fields"]}
