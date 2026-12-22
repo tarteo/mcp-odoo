@@ -649,6 +649,33 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '<span class="o_animated_text o_animate o_anim_fade_in">Clamped</span>',
         )
 
+    def test_inline_html_allows_extended_span_utility_classes(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p>Replace me</p></section>'
+        )
+        edit_snippet_elements(
+            snippet,
+            {
+                "text_0": (
+                    '<span class="display-5 o_small fw-medium fst-normal text-reset '
+                    'text-nowrap text-break text-decoration-none bg-primary text-bg-dark '
+                    'text-opacity-75 opacity-50 text-gradient position-fixed">styled</span>'
+                )
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+
+        paragraph = snippet.xpath(".//p")[0]
+        self.assertEqual(
+            serialize_inner_html(paragraph),
+            '<span class="display-5 o_small fw-medium fst-normal text-reset '
+            'text-nowrap text-break text-decoration-none bg-primary text-bg-dark '
+            'text-opacity-75 opacity-50">styled</span>',
+        )
+
     def test_inline_html_rejects_unsafe_link_schemes(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Replace me</p></section>'
