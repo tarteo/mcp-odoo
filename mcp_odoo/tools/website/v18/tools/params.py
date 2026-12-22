@@ -56,7 +56,8 @@ TextsParam = Annotated[
     Field(
         description=(
             "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
-            "b/strong, i/em, u, s/del, code, br, span, font, and a with href/title. "
+            "b/strong, i/em, u, s/del, code, small, mark, sub, sup, ins, abbr, cite, q, time, "
+            "br, span, font, and a with href/title. "
             "Span/font/i/a elements retain only allowlisted Odoo utility and animation classes; "
             "animated spans/fonts (o_animated_text/o_animate) also retain validated animation-delay, "
             "animation-duration, --wanim-intensity styles and data-scroll-zone-start/end."

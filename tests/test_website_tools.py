@@ -731,6 +731,44 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '<font class="text-gradient">99%</font>',
         )
 
+    def test_inline_html_allows_safe_phrasing_tags(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p><small class="text-muted">old</small></p></section>'
+        )
+        edit_snippet_elements(
+            snippet,
+            {
+                "text_0": (
+                    '<small class="text-muted new-bad">note</small> '
+                    '<mark>key</mark> '
+                    'H<sub>2</sub>O x<sup>2</sup> '
+                    '<ins>added</ins> <abbr>HTML</abbr> <cite>Ref</cite> '
+                    '<q>quote</q> <time>2026</time>'
+                )
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(
+            serialize_inner_html(snippet.xpath(".//p")[0]),
+            '<small class="text-muted">note</small> '
+            '<mark>key</mark> '
+            'H<sub>2</sub>O x<sup>2</sup> '
+            '<ins>added</ins> <abbr>HTML</abbr> <cite>Ref</cite> '
+            '<q>quote</q> <time>2026</time>',
+        )
+        with self.assertRaisesRegex(InlineHtmlError, "unsupported HTML tag <label>"):
+            edit_snippet_elements(
+                snippet,
+                {"text_0": "<label>Name</label>"},
+                None,
+                None,
+                None,
+                None,
+            )
+
     def test_inline_html_rejects_unsafe_link_schemes(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Replace me</p></section>'

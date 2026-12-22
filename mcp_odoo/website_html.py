@@ -14,7 +14,29 @@ class InlineHtmlError(ValueError):
 
 
 _ALLOWED_INLINE_TAGS = frozenset(
-    {"a", "b", "strong", "i", "em", "u", "s", "del", "code", "br", "span", "font"}
+    {
+        "a",
+        "abbr",
+        "b",
+        "br",
+        "cite",
+        "code",
+        "del",
+        "em",
+        "font",
+        "i",
+        "ins",
+        "mark",
+        "q",
+        "s",
+        "small",
+        "span",
+        "strong",
+        "sub",
+        "sup",
+        "time",
+        "u",
+    }
 )
 _FA_ICON_CLASS_RE = re.compile(r"^fa(?:-[a-z0-9-]+)?$")
 _ALLOWED_SPACING_CLASSES = frozenset(
