@@ -1783,22 +1783,37 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         website_api.edit_snippet_elements(snippet, None, None, None, None, ["text_1"], None)
         self.assertEqual(snippet.xpath(".//blockquote"), [])
 
-    def test_set_text_classes_preserves_structural_classes_filters_disallowed_and_combines_with_text_styles(self) -> None:
+    def test_set_text_classes_preserves_structural_and_typography_classes(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_numbers">'
             '<span class="s_number display-1-fs text-center">45%</span>'
             '<p class="lead text-muted">More leads</p>'
+            '<h3>Plain heading</h3>'
             '</section>'
         )
         applied = website_api.set_text_classes(
             snippet,
-            {"text_0": "text-bg-primary rounded-pill evil-class", "text_1": ""},
+            {
+                "text_0": "text-bg-primary rounded-pill display-3-fs evil-class",
+                "text_1": "",
+                "text_2": "fw-bold",
+            },
         )
-        self.assertEqual(applied["text_0"], "s_number text-center text-bg-primary rounded-pill")
-        self.assertEqual(applied["text_1"], "")
+        self.assertEqual(
+            applied["text_0"],
+            "s_number display-1-fs text-center text-bg-primary rounded-pill",
+        )
+        self.assertEqual(applied["text_1"], "lead")
+        self.assertEqual(applied["text_2"], "fw-bold")
         span_cls = snippet.xpath(".//span")[0].get("class").split()
-        self.assertEqual(span_cls, ["s_number", "text-center", "text-bg-primary", "rounded-pill"])
-        self.assertIsNone(snippet.xpath(".//p")[0].get("class"))
+        self.assertEqual(
+            span_cls,
+            ["s_number", "display-1-fs", "text-center", "text-bg-primary", "rounded-pill"],
+        )
+        self.assertEqual(snippet.xpath(".//p")[0].get("class"), "lead")
+        self.assertEqual(snippet.xpath(".//h3")[0].get("class"), "fw-bold")
+        website_api.set_text_classes(snippet, {"text_2": ""})
+        self.assertIsNone(snippet.xpath(".//h3")[0].get("class"))
 
         with self.assertRaisesRegex(WebsiteError, "text_classes must not be empty"):
             website_api.set_text_classes(snippet, {})
@@ -1831,7 +1846,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 text_classes={"text_0": "text-bg-primary fw-bold"},
                 text_styles={"text_0": "display-2"},
             )
-        self.assertEqual(res["text_classes"], {"text_0": "s_number text-bg-primary fw-bold"})
+        self.assertEqual(
+            res["text_classes"],
+            {"text_0": "s_number display-1-fs text-bg-primary fw-bold"},
+        )
         self.assertEqual(res["text_styles"], {"text_0": "display-2"})
         updated_cls = page.xpath(".//span")[0].get("class").split()
         self.assertEqual(updated_cls, ["display-2-fs", "fw-bold", "s_number", "text-bg-primary"])

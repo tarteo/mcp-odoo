@@ -55,6 +55,7 @@ ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockq
 STRUCTURAL_LINK_CLASSES = frozenset(
     {"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"}
 )
+TEXT_UTILITY_CLASSES = ALLOWED_TEXT_CLASSES - frozenset(ALL_TEXT_STYLE_CLASSES)
 
 
 def set_device_visibility(element: etree._Element, visibility: str) -> str:
@@ -405,9 +406,9 @@ def set_text_classes(
     for field_id, raw_classes in text_classes.items():
         el = text_elements[field_id]
         preserved = [
-            t for t in str(el.get("class") or "").split() if t not in ALLOWED_TEXT_CLASSES
+            t for t in str(el.get("class") or "").split() if t not in TEXT_UTILITY_CLASSES
         ]
-        filtered = filter_classes(raw_classes, ALLOWED_TEXT_CLASSES)
+        filtered = filter_classes(raw_classes, TEXT_UTILITY_CLASSES)
         combined = list(dict.fromkeys([*preserved, *filtered]))
         if combined:
             el.set("class", " ".join(combined))
