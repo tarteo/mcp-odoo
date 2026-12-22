@@ -2325,6 +2325,9 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '<div class="card-footer"><small class="text-center">Instant setup</small></div>'
             '<div class="row"><label><span class="label_text">Your Name</span><span class="mark"> *</span></label></div>'
             '<div class="prose">Click on <b>"Edit"</b> to replace</div>'
+            '<h2><div style="font-size: 10.75rem;"><font class="text-gradient">87%</font></div></h2>'
+            '<div class="greeting"><span>hello <font>friend</font></span></div>'
+            '<p>Hi <font><span class="fw-bold">world</span></font></p>'
             '</section>'
             '</div></t>'
         )
@@ -2332,13 +2335,24 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         values = [field["value"] for field in desc["text_fields"]]
         self.assertEqual(
             values,
-            ["$ 15.00", "/ month", "Instant setup", "Your Name", " *"],
+            [
+                "$ 15.00",
+                "/ month",
+                "Instant setup",
+                "Your Name",
+                " *",
+                '<div style="font-size: 10.75rem;"><font class="text-gradient">87%</font></div>',
+                "87%",
+                "hello <font>friend</font>",
+                'Hi <font><span class="fw-bold">world</span></font>',
+            ],
         )
+        self.assertTrue(desc["text_fields"][5].get("composite"))
 
         section = page.xpath(".//section")[0]
         edit_snippet_elements(
             section,
-            {"text_0": "$ 29.00", "text_1": "/ year", "text_3": "Full Name"},
+            {"text_0": "$ 29.00", "text_1": "/ year", "text_3": "Full Name", "text_6": "95%"},
             None,
             None,
             None,
@@ -2347,6 +2361,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(section.xpath('.//strong[contains(@class, "h2-fs")]')[0].text, "$ 29.00")
         self.assertEqual(section.xpath('.//small[contains(@class, "text-muted")]')[0].text, "/ year")
         self.assertEqual(section.xpath('.//span[contains(@class, "label_text")]')[0].text, "Full Name")
+        self.assertEqual(section.xpath('.//font[contains(@class, "text-gradient")]')[0].text, "95%")
 
     def test_mega_menu_root_option_ids_isolated_from_descendants_and_template_swap(self) -> None:
         catalog = parse_view_arch(

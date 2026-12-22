@@ -91,6 +91,7 @@ INLINE_TEXT_TAGS = frozenset(
         "del",
         "code",
         "small",
+        "font",
         "mark",
         "sub",
         "sup",
