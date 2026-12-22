@@ -10,13 +10,13 @@ from lxml import etree
 
 from mcp_odoo.website_html import (
     ALLOWED_LINK_CLASSES,
-    ALLOWED_TEXT_CLASSES,
     filter_classes,
     parse_inline_html,
 )
 
 from .inspect import (
     FA_MODIFIER_CLASSES,
+    TEXT_UTILITY_CLASSES,
     background_image_map,
     find_repeatable_item,
     find_snippet,
@@ -55,7 +55,6 @@ ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockq
 STRUCTURAL_LINK_CLASSES = frozenset(
     {"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"}
 )
-TEXT_UTILITY_CLASSES = ALLOWED_TEXT_CLASSES - frozenset(ALL_TEXT_STYLE_CLASSES)
 
 
 def set_device_visibility(element: etree._Element, visibility: str) -> str:

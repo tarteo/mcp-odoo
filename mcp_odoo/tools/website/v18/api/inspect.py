@@ -8,10 +8,11 @@ from typing import Any
 
 from lxml import etree
 
-from mcp_odoo.website_html import serialize_inner_html
+from mcp_odoo.website_html import ALLOWED_TEXT_CLASSES, filter_classes, serialize_inner_html
 
 from .media import background_image_nodes, background_image_url
 from .xml import (
+    ALL_TEXT_STYLE_CLASSES,
     COL_CLASS_RE,
     ODOO_SPACING_CLASS_PATTERNS,
     TEXT_ALIGN_BY_CLASS,
@@ -25,6 +26,8 @@ from .xml import (
     page_wrap,
     style_value,
 )
+
+TEXT_UTILITY_CLASSES = ALLOWED_TEXT_CLASSES - frozenset(ALL_TEXT_STYLE_CLASSES)
 
 
 def column_elements(snippet: etree._Element) -> list[etree._Element]:
@@ -316,6 +319,11 @@ def extract_text_style(element: etree._Element) -> str | None:
     return style
 
 
+def extract_text_classes(element: etree._Element) -> str | None:
+    classes = filter_classes(element.get("class"), TEXT_UTILITY_CLASSES)
+    return " ".join(classes) if classes else None
+
+
 def enclosing_owner_id(
     element: etree._Element,
     owner_map: dict[int, str],
@@ -374,6 +382,9 @@ def snippet_descriptions(root: etree._Element, *, region: str = "page") -> list[
             style = extract_text_style(element)
             if style is not None:
                 entry["style"] = style
+            classes = extract_text_classes(element)
+            if classes is not None:
+                entry["classes"] = classes
             item_id = enclosing_owner_id(element, item_id_by_node, snippet)
             if item_id is not None:
                 entry["item_id"] = item_id

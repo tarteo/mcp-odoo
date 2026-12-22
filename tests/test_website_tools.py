@@ -1827,6 +1827,9 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             '</section>'
             '</div></t>'
         )
+        initial_field = snippet_descriptions(page)[0]["text_fields"][0]
+        self.assertEqual(initial_field["style"], "display-1")
+        self.assertNotIn("classes", initial_field)
         catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
         with (
             patch(
@@ -1853,6 +1856,9 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(res["text_styles"], {"text_0": "display-2"})
         updated_cls = page.xpath(".//span")[0].get("class").split()
         self.assertEqual(updated_cls, ["display-2-fs", "fw-bold", "s_number", "text-bg-primary"])
+        updated_field = snippet_descriptions(page)[0]["text_fields"][0]
+        self.assertEqual(updated_field["style"], "display-2")
+        self.assertEqual(updated_field["classes"], "fw-bold text-bg-primary")
 
     def test_page_record_single_website_cow_prefers_website_specific_copy(self) -> None:
         cow_records = [
