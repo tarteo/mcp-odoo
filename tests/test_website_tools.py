@@ -691,8 +691,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         paragraph = snippet.xpath(".//p")[0]
         self.assertEqual(
             serialize_inner_html(paragraph),
-            '<span class="display-5 o_small fw-medium fst-normal text-reset '
-            'text-nowrap text-break text-decoration-none bg-primary text-bg-dark '
+            '<span class="display-5 o_small fw-medium bg-primary text-bg-dark '
             'text-opacity-75 opacity-50">styled</span>',
         )
 
@@ -1547,6 +1546,32 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertIn("text-center", h2.get("class"))
         self.assertNotIn("display-3-fs", h2.get("class") or "")
         self.assertIsNone(h2.get("style"))
+
+    def test_extended_text_style_classes_are_cleared_inspected_and_preserved(self) -> None:
+        from typing import get_args
+        from mcp_odoo.tools.website.v18.api import xml as website_xml
+        from mcp_odoo.tools.website.v18.tools import params as website_params
+
+        self.assertEqual(set(get_args(website_params.TextStyleName)), set(website_xml.TEXT_STYLE_CLASSES))
+
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p class="o_small fw-bold">Body</p></section>'
+        )
+        website_api.set_text_styles(snippet, {"text_0": "o_small"})
+        p = snippet.xpath(".//p")[0]
+        self.assertEqual((p.get("class") or "").split(), ["fw-bold", "o_small-fs"])
+        self.assertEqual(website_api.extract_text_style(p), "o_small")
+        self.assertEqual(website_api.extract_text_classes(p), "fw-bold")
+        website_api.set_text_classes(snippet, {"text_0": "text-muted fs-5"})
+        self.assertEqual((p.get("class") or "").split(), ["o_small-fs", "text-muted", "fs-5"])
+        website_api.set_text_styles(snippet, {"text_0": "default"})
+        self.assertEqual((p.get("class") or "").split(), ["text-muted", "fs-5"])
+
+        snippet = parse_view_arch(
+            '<section data-snippet="s_text_block"><p class="o_small-fs o_small">Body</p></section>'
+        )
+        website_api.set_text_tags(snippet, {"text_0": "h4"})
+        self.assertIsNone(snippet.xpath(".//h4")[0].get("class"))
 
     def test_global_customize_options_handle_checkbox_pipes_and_website_level_color(self) -> None:
         catalog = parse_view_arch(

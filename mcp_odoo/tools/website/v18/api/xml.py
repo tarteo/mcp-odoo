@@ -89,6 +89,7 @@ TEXT_STYLE_CLASSES = {
     "h6": ["h6-fs"],
     "lead": ["lead"],
     "small": ["small"],
+    "o_small": ["o_small-fs"],
 }
 TEXT_STYLE_BY_CLASS: dict[str, str] = {
     "display-1": "display-1",
@@ -107,6 +108,8 @@ TEXT_STYLE_BY_CLASS: dict[str, str] = {
     "h6-fs": "h6",
     "lead": "lead",
     "small": "small",
+    "o_small": "o_small",
+    "o_small-fs": "o_small",
 }
 ALL_TEXT_STYLE_CLASSES = [
     "display-1",
@@ -125,6 +128,8 @@ ALL_TEXT_STYLE_CLASSES = [
     "h6-fs",
     "lead",
     "small",
+    "o_small",
+    "o_small-fs",
 ]
 
 

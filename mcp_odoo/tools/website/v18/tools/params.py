@@ -38,6 +38,7 @@ TextStyleName = Literal[
     "h6",
     "lead",
     "small",
+    "o_small",
 ]
 TextTagName = Literal["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]
 ItemParam = Annotated[
@@ -119,7 +120,10 @@ TextClassesParam = Annotated[
 TextStylesParam = Annotated[
     dict[str, TextStyleName] | None,
     Field(
-        description="Optional text field IDs and Odoo/Bootstrap typography styles (default, display-1..4, h1..6, lead, small)."
+        description=(
+            "Optional text field IDs and Odoo/Bootstrap typography styles "
+            "(default, display-1..4, h1..6, lead, small, o_small)."
+        )
     ),
 ]
 TextTagsParam = Annotated[
