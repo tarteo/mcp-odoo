@@ -2390,6 +2390,80 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(section.xpath('.//span[contains(@class, "label_text")]')[0].text, "Full Name")
         self.assertEqual(section.xpath('.//font[contains(@class, "text-gradient")]')[0].text, "95%")
 
+    def test_edit_rejects_inline_html_that_shifts_or_removes_text_field(self) -> None:
+        page = parse_view_arch(
+            '<t><div id="wrap">'
+            '<section data-snippet="s_custom">'
+            '<div><span><span><span>Field</span></span></span></div>'
+            '<div><span><span><span>Second</span></span></span></div>'
+            '</section>'
+            '</div></t>'
+        )
+        desc = snippet_descriptions(page)[0]
+        self.assertEqual([field["value"] for field in desc["text_fields"]], ["Field", "Second"])
+
+        section = page.xpath(".//section")[0]
+        for bad_value in (
+            "<span>hello</span>",
+            '<span class="fw-bold">hello</span>',
+            "<span>a</span><br/><span>b</span>",
+            "<br>",
+            "<span></span>",
+        ):
+            with self.subTest(bad_value=bad_value), self.assertRaises(WebsiteError):
+                edit_snippet_elements(
+                    section,
+                    {"text_0": "Valid", "text_1": bad_value},
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            # Atomic validation: neither text_0 nor text_1 was mutated on error
+            self.assertEqual(
+                [field["value"] for field in snippet_descriptions(page)[0]["text_fields"]],
+                ["Field", "Second"],
+            )
+
+        catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
+        with (
+            patch(
+                "mcp_odoo.tools.website.v18.services.views.editor_target",
+                return_value=(1, "/about", {"id": 21, "view_id": [50, "About"]}),
+            ),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.views.page_view_arch", return_value=(50, page)),
+            patch("mcp_odoo.tools.website.v18.services.views.save_page_view") as save_view,
+        ):
+            with self.assertRaises(WebsiteError):
+                website_18.edit_snippet(
+                    "s_custom",
+                    0,
+                    page_id=21,
+                    texts={"text_0": "<span>hello</span>"},
+                )
+        save_view.assert_not_called()
+
+        # Non-shifting inline edits and empty clearing remain allowed on the innermost span
+        edit_snippet_elements(
+            section,
+            {"text_0": "hello <span>world</span>", "text_1": "<strong>bold</strong>"},
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(
+            [field["value"] for field in snippet_descriptions(page)[0]["text_fields"]],
+            ["hello <span>world</span>", "<strong>bold</strong>"],
+        )
+        edit_snippet_elements(section, {"text_0": ""}, None, None, None, None)
+        self.assertEqual(
+            [field["value"] for field in snippet_descriptions(page)[0]["text_fields"]],
+            ["<strong>bold</strong>"],
+        )
+
     def test_mega_menu_root_option_ids_isolated_from_descendants_and_template_swap(self) -> None:
         catalog = parse_view_arch(
             '<root><div id="snippet_options">'

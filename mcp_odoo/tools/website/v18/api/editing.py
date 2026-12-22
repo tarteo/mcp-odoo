@@ -17,6 +17,7 @@ from .inspect import (
     find_snippet,
     icon_element_map,
     image_element_map,
+    is_text_node,
     link_element_map,
     repeatable_item_map,
     text_element_map,
@@ -172,6 +173,35 @@ def insert_snippet_element(
     return source, matches.index(source)
 
 
+def _validate_text_replacement(
+    field_id: str,
+    target: etree._Element,
+    fragment: etree._Element,
+) -> None:
+    """Ensure non-empty inline HTML does not make target stop being a text node (e.g. shifting into a new inner <span>)."""
+    old_text = target.text
+    old_children = list(target)
+    probe_children = [copy.deepcopy(child) for child in fragment]
+    try:
+        for child in old_children:
+            target.remove(child)
+        target.text = fragment.text
+        for child in probe_children:
+            target.append(child)
+        still_text_node = is_text_node(target)
+    finally:
+        for child in list(target):
+            target.remove(child)
+        target.text = old_text
+        for child in old_children:
+            target.append(child)
+    if not still_text_node:
+        raise WebsiteError(
+            f"cannot replace text field {field_id!r} (<{target.tag}>): "
+            "the new value would shift or remove the text field"
+        )
+
+
 def edit_snippet_elements(
     snippet: etree._Element,
     texts: dict[str, str] | None,
@@ -221,9 +251,16 @@ def edit_snippet_elements(
     if unknown_rem:
         raise WebsiteError(f"unknown repeatable item(s): {sorted(unknown_rem)}")
 
+    parsed_texts: list[tuple[etree._Element, etree._Element]] = []
     for field_id, value in (texts or {}).items():
         fragment = parse_inline_html(value, safe_inline_html_url)
-        replace_contents(text_elements[field_id], fragment)
+        target = text_elements[field_id]
+        if value.strip():
+            _validate_text_replacement(field_id, target, fragment)
+        parsed_texts.append((target, fragment))
+
+    for target, fragment in parsed_texts:
+        replace_contents(target, fragment)
 
     for field_id, value in (links or {}).items():
         current_links[field_id].set("href", safe_web_url(value))
