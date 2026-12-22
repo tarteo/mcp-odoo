@@ -9,7 +9,7 @@ from pydantic import Field
 from mcp_odoo.tools import odoo_versions, tool_name
 from mcp_odoo.tools.common import Database
 
-from ..api import edit_snippet_elements, set_link_classes, set_snippet_spacing
+from ..api import edit_snippet_elements, set_link_classes, set_snippet_spacing, set_text_classes
 from ..api.xml import SPACING_CLASS_PATTERNS, element_classes, set_classes
 from ..services import catalog, customize, mutations, regions, rpc, views
 from .params import (
@@ -25,6 +25,7 @@ from .params import (
     RemoveItemsParam,
     SpacingParam,
     TextAlignParam,
+    TextClassesParam,
     TextsParam,
     TextStylesParam,
     TextTagsParam,
@@ -63,16 +64,20 @@ def _edit_dynamic_slot(
     database: str | None,
     *,
     texts: dict[str, str] | None = None,
+    text_classes: dict[str, str] | None = None,
     links: dict[str, str] | None = None,
     link_classes: dict[str, str] | None = None,
     duplicate_items: list[str] | None = None,
     remove_items: list[str] | None = None,
 ) -> dict[str, Any]:
     element = regions.load_slot_arch_element(slot, database)
+    applied_tc = set_text_classes(element, text_classes) if text_classes is not None else None
     applied_lc = set_link_classes(element, link_classes) if link_classes is not None else None
     res = edit_snippet_elements(element, texts, links, None, duplicate_items, remove_items, None)
     views.save_view_section(slot.view_id, element, slot.xpath, website, database)
     out: dict[str, Any] = {"slot": slot.key, "texts": res["texts"]}
+    if applied_tc is not None:
+        out["text_classes"] = applied_tc
     if applied_lc is not None:
         out["link_classes"] = applied_lc
     return out
@@ -96,6 +101,7 @@ def edit_header(
         ),
     ] = None,
     texts: TextsParam = None,
+    text_classes: TextClassesParam = None,
     links: LinksParam = None,
     link_classes: LinkClassesParam = None,
     duplicate_items: DuplicateItemsParam = None,
@@ -103,10 +109,10 @@ def edit_header(
     database: Database = None,
 ) -> dict:
     """Edit Odoo 18 website header options and structural header slots through protected APIs."""
-    has_slot_edits = any((texts, links, link_classes, duplicate_items, remove_items))
+    has_slot_edits = any((texts, text_classes, links, link_classes, duplicate_items, remove_items))
     if not options and not has_slot_edits:
         raise ValueError(
-            "provide options, texts, links, link_classes, duplicate_items, and/or remove_items"
+            "provide options, texts, text_classes, links, link_classes, duplicate_items, and/or remove_items"
         )
     website, url, _ = views.editor_target(None, None, website_id, database)
     with rpc.editor_lock(website, url, database):
@@ -134,6 +140,7 @@ def edit_header(
                     website,
                     database,
                     texts=texts,
+                    text_classes=text_classes,
                     links=links,
                     link_classes=link_classes,
                     duplicate_items=duplicate_items,
@@ -192,6 +199,7 @@ def edit_footer(
     device_visibility: DeviceVisibilityParam = None,
     spacing: SpacingParam = None,
     text_align: TextAlignParam = None,
+    text_classes: TextClassesParam = None,
     text_styles: TextStylesParam = None,
     text_tags: TextTagsParam = None,
     database: Database = None,
@@ -207,11 +215,13 @@ def edit_footer(
             link_classes,
             images,
             background_images,
+            icons,
             duplicate_items,
             remove_items,
             device_visibility,
             spacing,
             text_align,
+            text_classes,
             text_styles,
             text_tags,
         )
@@ -236,7 +246,7 @@ def edit_footer(
                 )
             ):
                 raise ValueError(
-                    "footer slot editing supports options, texts, links, link_classes, duplicate_items, and remove_items only"
+                    "footer slot editing supports options, texts, text_classes, links, link_classes, duplicate_items, and remove_items only"
                 )
             applied_opts = (
                 customize.apply_region_customize_options(
@@ -258,12 +268,13 @@ def edit_footer(
                     website,
                     database,
                     texts=texts,
+                    text_classes=text_classes,
                     links=links,
                     link_classes=link_classes,
                     duplicate_items=duplicate_items,
                     remove_items=remove_items,
                 )
-                if any((texts, links, link_classes, duplicate_items, remove_items))
+                if any((texts, text_classes, links, link_classes, duplicate_items, remove_items))
                 else {"slot": selected_slot.key, "texts": []}
             )
             return {
@@ -313,6 +324,7 @@ def edit_footer(
             device_visibility=device_visibility,
             spacing=spacing,
             text_align=text_align,
+            text_classes=text_classes,
             text_styles=text_styles,
             text_tags=text_tags,
         )
@@ -339,6 +351,7 @@ def edit_mega_menu(
     device_visibility: DeviceVisibilityParam = None,
     spacing: SpacingParam = None,
     text_align: TextAlignParam = None,
+    text_classes: TextClassesParam = None,
     text_styles: TextStylesParam = None,
     text_tags: TextTagsParam = None,
     database: Database = None,
@@ -376,6 +389,7 @@ def edit_mega_menu(
             device_visibility=device_visibility,
             spacing=None if (item is None and spacing is not None and section_child is not None) else spacing,
             text_align=text_align,
+            text_classes=text_classes,
             text_styles=text_styles,
             text_tags=text_tags,
         )

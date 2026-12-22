@@ -13,6 +13,7 @@ from ..api import (
     set_snippet_icons,
     set_snippet_spacing,
     set_text_alignment,
+    set_text_classes,
     set_text_styles,
     set_text_tags,
 )
@@ -35,6 +36,7 @@ def apply_element_mutations(
     device_visibility: str | None = None,
     spacing: dict[str, int] | None = None,
     text_align: dict[str, str] | None = None,
+    text_classes: dict[str, str] | None = None,
     text_styles: dict[str, str] | None = None,
     text_tags: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -46,6 +48,7 @@ def apply_element_mutations(
         else {}
     )
     applied_tags = set_text_tags(target_el, text_tags) if text_tags is not None else None
+    applied_tc = set_text_classes(target_el, text_classes) if text_classes is not None else None
     applied_align = set_text_alignment(target_el, text_align) if text_align is not None else None
     applied_styles = set_text_styles(target_el, text_styles) if text_styles is not None else None
     applied_lc = set_link_classes(target_el, link_classes) if link_classes is not None else None
@@ -67,6 +70,8 @@ def apply_element_mutations(
         result["spacing"] = set_snippet_spacing(target_el, spacing)
     if applied_align is not None:
         result["text_align"] = applied_align
+    if applied_tc is not None:
+        result["text_classes"] = applied_tc
     if applied_styles is not None:
         result["text_styles"] = applied_styles
     if applied_tags is not None:

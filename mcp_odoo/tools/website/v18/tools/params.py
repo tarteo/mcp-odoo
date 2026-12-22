@@ -55,9 +55,9 @@ TextsParam = Annotated[
     Field(
         description=(
             "Text field IDs from list_page_snippets. Values accept safe inline HTML: "
-            "b/strong, i/em, u, s/del, code, br, and a with href/title. "
-            "Span/i/a elements retain only allowlisted Odoo utility and animation classes; "
-            "animated spans (o_animated_text/o_animate) also retain validated animation-delay, "
+            "b/strong, i/em, u, s/del, code, br, span, font, and a with href/title. "
+            "Span/font/i/a elements retain only allowlisted Odoo utility and animation classes; "
+            "animated spans/fonts (o_animated_text/o_animate) also retain validated animation-delay, "
             "animation-duration, --wanim-intensity styles and data-scroll-zone-start/end."
         ),
     ),
@@ -111,6 +111,10 @@ SpacingParam = Annotated[
 TextAlignParam = Annotated[
     dict[str, Literal["left", "center", "right", "justify"]] | None,
     Field(description="Optional text field IDs and Bootstrap text alignment (left, center, right, justify)."),
+]
+TextClassesParam = Annotated[
+    dict[str, str] | None,
+    Field(description="Text field IDs and allowlisted Odoo/Bootstrap text utility classes."),
 ]
 TextStylesParam = Annotated[
     dict[str, TextStyleName] | None,

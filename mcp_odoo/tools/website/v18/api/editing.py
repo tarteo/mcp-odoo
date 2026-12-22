@@ -8,7 +8,12 @@ from typing import Any
 
 from lxml import etree
 
-from mcp_odoo.website_html import ALLOWED_LINK_CLASSES, filter_classes, parse_inline_html
+from mcp_odoo.website_html import (
+    ALLOWED_LINK_CLASSES,
+    ALLOWED_TEXT_CLASSES,
+    filter_classes,
+    parse_inline_html,
+)
 
 from .inspect import (
     FA_MODIFIER_CLASSES,
@@ -382,6 +387,33 @@ def set_text_tags(
         el.tag = tag_name
         set_classes(el, ALL_TEXT_STYLE_CLASSES, False)
         applied[field_id] = tag_name
+    return applied
+
+
+def set_text_classes(
+    snippet: etree._Element,
+    text_classes: dict[str, str],
+) -> dict[str, str]:
+    """Set allowlisted Odoo/Bootstrap utility classes on semantic text fields."""
+    if not text_classes:
+        raise WebsiteError("text_classes must not be empty")
+    text_elements = text_element_map(snippet)
+    unknown = set(text_classes) - set(text_elements)
+    if unknown:
+        raise WebsiteError(f"unknown text field(s) for text_classes: {sorted(unknown)}")
+    applied: dict[str, str] = {}
+    for field_id, raw_classes in text_classes.items():
+        el = text_elements[field_id]
+        preserved = [
+            t for t in str(el.get("class") or "").split() if t not in ALLOWED_TEXT_CLASSES
+        ]
+        filtered = filter_classes(raw_classes, ALLOWED_TEXT_CLASSES)
+        combined = list(dict.fromkeys([*preserved, *filtered]))
+        if combined:
+            el.set("class", " ".join(combined))
+        else:
+            el.attrib.pop("class", None)
+        applied[field_id] = " ".join(combined)
     return applied
 
 

@@ -29,6 +29,7 @@ from .editing import (
     set_snippet_icons,
     set_snippet_spacing,
     set_text_alignment,
+    set_text_classes,
     set_text_styles,
     set_text_tags,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "set_snippet_icons",
     "set_snippet_spacing",
     "set_text_alignment",
+    "set_text_classes",
     "set_text_styles",
     "set_text_tags",
     "snippet_descriptions",

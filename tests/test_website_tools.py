@@ -1783,6 +1783,59 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         website_api.edit_snippet_elements(snippet, None, None, None, None, ["text_1"], None)
         self.assertEqual(snippet.xpath(".//blockquote"), [])
 
+    def test_set_text_classes_preserves_structural_classes_filters_disallowed_and_combines_with_text_styles(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_numbers">'
+            '<span class="s_number display-1-fs text-center">45%</span>'
+            '<p class="lead text-muted">More leads</p>'
+            '</section>'
+        )
+        applied = website_api.set_text_classes(
+            snippet,
+            {"text_0": "text-bg-primary rounded-pill evil-class", "text_1": ""},
+        )
+        self.assertEqual(applied["text_0"], "s_number text-center text-bg-primary rounded-pill")
+        self.assertEqual(applied["text_1"], "")
+        span_cls = snippet.xpath(".//span")[0].get("class").split()
+        self.assertEqual(span_cls, ["s_number", "text-center", "text-bg-primary", "rounded-pill"])
+        self.assertIsNone(snippet.xpath(".//p")[0].get("class"))
+
+        with self.assertRaisesRegex(WebsiteError, "text_classes must not be empty"):
+            website_api.set_text_classes(snippet, {})
+        with self.assertRaisesRegex(WebsiteError, "unknown text field"):
+            website_api.set_text_classes(snippet, {"text_9": "text-bg-primary"})
+
+        page = parse_view_arch(
+            '<t><div id="wrap">'
+            '<section data-snippet="s_numbers">'
+            '<span class="s_number display-1-fs">45%</span>'
+            '</section>'
+            '</div></t>'
+        )
+        catalog = parse_view_arch('<root><div id="snippet_options"/></root>')
+        with (
+            patch(
+                "mcp_odoo.tools.website.v18.services.views.editor_target",
+                return_value=(1, "/about", {"id": 21, "view_id": [50, "About"]}),
+            ),
+            patch("mcp_odoo.tools.website.v18.services.catalog.render_snippet_catalog", return_value=catalog),
+            patch("mcp_odoo.tools.website.v18.services.catalog.template_renderer"),
+            patch("mcp_odoo.tools.website.v18.services.views.page_view_arch", return_value=(50, page)),
+            patch("mcp_odoo.tools.website.v18.services.views.save_page_view"),
+        ):
+            res = website_18.edit_snippet(
+                "s_numbers",
+                0,
+                page_id=21,
+                texts={"text_0": "99%"},
+                text_classes={"text_0": "text-bg-primary fw-bold"},
+                text_styles={"text_0": "display-2"},
+            )
+        self.assertEqual(res["text_classes"], {"text_0": "s_number text-bg-primary fw-bold"})
+        self.assertEqual(res["text_styles"], {"text_0": "display-2"})
+        updated_cls = page.xpath(".//span")[0].get("class").split()
+        self.assertEqual(updated_cls, ["display-2-fs", "fw-bold", "s_number", "text-bg-primary"])
+
     def test_page_record_single_website_cow_prefers_website_specific_copy(self) -> None:
         cow_records = [
             {"id": 4, "url": "/", "website_id": [1, "Site A"]},
