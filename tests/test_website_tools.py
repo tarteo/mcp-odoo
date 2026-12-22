@@ -695,6 +695,42 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             'text-opacity-75 opacity-50">styled</span>',
         )
 
+    def test_inline_html_preserves_existing_classes_while_filtering_new_ones(self) -> None:
+        snippet = parse_view_arch(
+            '<section data-snippet="s_banner">'
+            '<h1 class="display-3 o_default_snippet_text">Unleash your '
+            '<strong class="o_default_snippet_text">'
+            '<span class="o_text_highlight o_translate_inline o_text_highlight_circle_2 o_text_highlight_fill">potential</span>.'
+            '</strong></h1>'
+            '<p><font class="text-gradient">87%</font></p>'
+            '</section>'
+        )
+        edit_snippet_elements(
+            snippet,
+            {
+                "text_0": (
+                    'Grow your <strong class="o_default_snippet_text new-bad">'
+                    '<span class="o_text_highlight o_translate_inline o_text_highlight_circle_2 '
+                    'o_text_highlight_fill position-fixed">business</span>.</strong>'
+                ),
+                "text_1": '<font class="text-gradient position-fixed">99%</font>',
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(
+            serialize_inner_html(snippet.xpath(".//h1")[0]),
+            'Grow your <strong class="o_default_snippet_text">'
+            '<span class="o_text_highlight o_translate_inline o_text_highlight_circle_2 '
+            'o_text_highlight_fill">business</span>.</strong>',
+        )
+        self.assertEqual(
+            serialize_inner_html(snippet.xpath(".//p")[0]),
+            '<font class="text-gradient">99%</font>',
+        )
+
     def test_inline_html_rejects_unsafe_link_schemes(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Replace me</p></section>'
@@ -1787,6 +1823,21 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertIn("btn-outline-light", link_cls)
         self.assertIn("text-600", link_cls)
         self.assertNotIn("evil-class", link_cls)
+
+        custom_link_snippet = parse_view_arch(
+            '<section data-snippet="s_donation">'
+            '<a href="/donate" class="s_donation_btn btn btn-primary">Donate</a>'
+            '</section>'
+        )
+        applied_links = website_api.set_link_classes(
+            custom_link_snippet,
+            {"link_0": "btn btn-secondary evil-class"},
+        )
+        self.assertEqual(applied_links["link_0"], "s_donation_btn btn btn-secondary")
+        self.assertEqual(
+            custom_link_snippet.xpath(".//a")[0].get("class").split(),
+            ["s_donation_btn", "btn", "btn-secondary"],
+        )
 
         img1 = website_api.find_repeatable_item(snippet, "image_1")
         website_api.apply_local_customize_options(catalog, img1, {"size": "50%"})

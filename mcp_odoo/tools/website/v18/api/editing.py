@@ -256,10 +256,24 @@ def edit_snippet_elements(
     if unknown_rem:
         raise WebsiteError(f"unknown repeatable item(s): {sorted(unknown_rem)}")
 
+    def _inline_classes_by_tag(element: etree._Element) -> dict[str, frozenset[str]]:
+        by_tag: dict[str, set[str]] = {}
+        for desc in element.iterdescendants():
+            if not isinstance(desc.tag, str):
+                continue
+            tokens = str(desc.get("class") or "").split()
+            if tokens:
+                by_tag.setdefault(desc.tag.casefold(), set()).update(tokens)
+        return {tag: frozenset(tokens) for tag, tokens in by_tag.items()}
+
     parsed_texts: list[tuple[etree._Element, etree._Element]] = []
     for field_id, value in (texts or {}).items():
-        fragment = parse_inline_html(value, safe_inline_html_url)
         target = text_elements[field_id]
+        fragment = parse_inline_html(
+            value,
+            safe_inline_html_url,
+            preserved_classes=_inline_classes_by_tag(target),
+        )
         if value.strip():
             _validate_text_replacement(field_id, target, fragment)
         parsed_texts.append((target, fragment))
@@ -432,7 +446,9 @@ def set_link_classes(
     for field_id, raw_classes in link_classes.items():
         el = link_elements[field_id]
         preserved = [
-            t for t in str(el.get("class") or "").split() if t in STRUCTURAL_LINK_CLASSES
+            t
+            for t in str(el.get("class") or "").split()
+            if t in STRUCTURAL_LINK_CLASSES or t not in ALLOWED_LINK_CLASSES
         ]
         filtered = filter_classes(raw_classes, ALLOWED_LINK_CLASSES)
         combined = list(dict.fromkeys([*preserved, *filtered]))
