@@ -14,7 +14,7 @@ class InlineHtmlError(ValueError):
 
 
 _ALLOWED_INLINE_TAGS = frozenset(
-    {"a", "b", "strong", "i", "em", "u", "s", "del", "code", "br", "span"}
+    {"a", "b", "strong", "i", "em", "u", "s", "del", "code", "br", "span", "font"}
 )
 _FA_ICON_CLASS_RE = re.compile(r"^fa(?:-[a-z0-9-]+)?$")
 _ALLOWED_SPACING_CLASSES = frozenset(
@@ -205,9 +205,6 @@ ALLOWED_LINK_CLASSES = (
     )
     | _ALLOWED_SPAN_CLASSES
 )
-_DROP_CONTENT_TAGS = frozenset(
-    {"embed", "iframe", "math", "noscript", "object", "script", "style", "svg", "template"}
-)
 _MAX_HTML_LENGTH = 100_000
 
 
@@ -262,9 +259,12 @@ def _copy_contents(
     _append_text(target, source.text)
     for child in source:
         tag = child.tag.casefold() if isinstance(child.tag, str) else ""
-        if tag in _DROP_CONTENT_TAGS:
-            pass
-        elif tag in _ALLOWED_INLINE_TAGS:
+        if isinstance(child.tag, str):
+            if tag not in _ALLOWED_INLINE_TAGS:
+                allowed = ", ".join(sorted(_ALLOWED_INLINE_TAGS))
+                raise InlineHtmlError(
+                    f"unsupported HTML tag <{tag}> in text field; allowed inline tags are: {allowed}"
+                )
             copied = etree.SubElement(target, tag)
             if tag == "a":
                 href = child.get("href")
@@ -276,7 +276,7 @@ def _copy_contents(
                 classes = filter_classes(child.get("class"), ALLOWED_LINK_CLASSES)
                 if classes:
                     copied.set("class", " ".join(classes))
-            elif tag == "span":
+            elif tag in {"span", "font"}:
                 classes = filter_classes(child.get("class"), _ALLOWED_SPAN_CLASSES, allow_fa=True)
                 if classes:
                     copied.set("class", " ".join(classes))
@@ -293,9 +293,6 @@ def _copy_contents(
                 if classes:
                     copied.set("class", " ".join(classes))
             _copy_contents(child, copied, safe_url)
-        elif isinstance(child.tag, str):
-            # Keep harmless text and safe descendants, but discard unsupported markup.
-            _copy_contents(child, target, safe_url)
         _append_text(target, child.tail)
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 from mcp_odoo.config import parse_config
-from mcp_odoo.website_html import serialize_inner_html
+from mcp_odoo.website_html import InlineHtmlError, serialize_inner_html
 from mcp_odoo.tools import tools_for_version
 from mcp_odoo.tools.builtins import BUILTIN_TOOLS
 from mcp_odoo.tools.common import config_info
@@ -583,7 +583,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             'Visit <a href="https://example.com">our <code>site</code></a>',
         )
 
-    def test_inline_html_strips_unsupported_markup_and_attributes(self) -> None:
+    def test_inline_html_strips_unsupported_attributes_and_rejects_unsupported_tags(self) -> None:
         snippet = parse_view_arch(
             '<section data-snippet="s_text_block"><p>Replace me</p></section>'
         )
@@ -591,9 +591,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             snippet,
             {
                 "text_0": (
-                    '<strong onclick="alert(1)">safe</strong><script>alert(2)</script>'
-                    '<img src="x" onerror="alert(3)"><code class="custom">print(1)</code>'
+                    '<strong onclick="alert(1)">safe</strong>'
+                    '<code class="custom">print(1)</code>'
                     '<span class="text-o-color-1 fw-bold fs-5 position-fixed" style="color:red">brand</span>'
+                    '<font class="text-o-color-2 fw-bold position-fixed" style="color:red">accent</font>'
                     '<a href="/about" target="_blank" title="About">link</a>'
                 )
             },
@@ -607,9 +608,28 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(
             serialize_inner_html(paragraph),
             '<strong>safe</strong><code>print(1)</code><span class="text-o-color-1 fw-bold fs-5">brand</span>'
+            '<font class="text-o-color-2 fw-bold">accent</font>'
             '<a href="/about" title="About">link</a>',
         )
-        self.assertFalse(snippet.xpath(".//script | .//img | .//*[@onclick] | .//*[@style]"))
+        self.assertFalse(snippet.xpath(".//*[@onclick] | .//*[@style]"))
+
+        for bad_html in (
+            "<script>alert(2)</script>",
+            '<img src="x" onerror="alert(3)">',
+            '<div style="font-size: 10.75rem;"><font class="text-gradient">87%</font></div>',
+            "<p>nested paragraph</p>",
+        ):
+            with self.subTest(bad_html=bad_html), self.assertRaisesRegex(
+                InlineHtmlError, "unsupported HTML tag"
+            ):
+                edit_snippet_elements(
+                    snippet,
+                    {"text_0": bad_html},
+                    None,
+                    None,
+                    None,
+                    None,
+                )
 
     def test_inline_html_allows_text_animation_markup_and_validates_styles(self) -> None:
         snippet = parse_view_arch(
@@ -2388,6 +2408,17 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         self.assertEqual(section.xpath('.//strong[contains(@class, "h2-fs")]')[0].text, "$ 29.00")
         self.assertEqual(section.xpath('.//small[contains(@class, "text-muted")]')[0].text, "/ year")
         self.assertEqual(section.xpath('.//span[contains(@class, "label_text")]')[0].text, "Full Name")
+        self.assertEqual(section.xpath('.//font[contains(@class, "text-gradient")]')[0].text, "95%")
+
+        with self.assertRaisesRegex(InlineHtmlError, "unsupported HTML tag <div>"):
+            edit_snippet_elements(
+                section,
+                {"text_5": '<div style="font-size: 10.75rem;"><font class="text-gradient">99%</font></div>'},
+                None,
+                None,
+                None,
+                None,
+            )
         self.assertEqual(section.xpath('.//font[contains(@class, "text-gradient")]')[0].text, "95%")
 
     def test_edit_rejects_inline_html_that_shifts_or_removes_text_field(self) -> None:
