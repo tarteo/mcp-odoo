@@ -2807,6 +2807,47 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 render_template_fn=lambda _k: parse_view_arch('<section class="s_new"><p>New</p></section>'),
             )
 
+    def test_pre_tag_inspection_editing_and_text_tags(self) -> None:
+        from typing import get_args
+        from mcp_odoo.tools.website.v18.tools.params import TextTagName
+
+        self.assertIn("pre", get_args(TextTagName))
+
+        page = parse_view_arch(
+            '<t><div id="wrap">'
+            '<section data-snippet="s_text_block">'
+            '<p>Intro</p>'
+            '<pre><code>line 1\n  line 2</code></pre>'
+            '</section>'
+            '</div></t>'
+        )
+        desc = snippet_descriptions(page)[0]
+        self.assertEqual(
+            [(f["id"], f["tag"], f["value"]) for f in desc["text_fields"]],
+            [
+                ("text_0", "p", "Intro"),
+                ("text_1", "pre", "<code>line 1\n  line 2</code>"),
+            ],
+        )
+
+        snippet = page.xpath(".//section")[0]
+        edit_snippet_elements(
+            snippet,
+            {"text_1": "<code>def f():\n    return 1</code>"},
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertEqual(
+            snippet.xpath(".//pre")[0].xpath("string(.)"),
+            "def f():\n    return 1",
+        )
+
+        website_api.set_text_tags(snippet, {"text_0": "pre", "text_1": "p"})
+        self.assertEqual(snippet.xpath(".//pre")[0].text, "Intro")
+        self.assertEqual(snippet.xpath(".//p/code")[0].text, "def f():\n    return 1")
+
 
 if __name__ == "__main__":
     unittest.main()

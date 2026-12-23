@@ -25,6 +25,7 @@ TEXT_TAGS = {
     "dt",
     "dd",
     "blockquote",
+    "pre",
     "figcaption",
     "button",
     "a",

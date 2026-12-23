@@ -51,7 +51,7 @@ from .xml import (
     style_value,
 )
 
-ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"})
+ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"})
 STRUCTURAL_LINK_CLASSES = frozenset(
     {"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"}
 )

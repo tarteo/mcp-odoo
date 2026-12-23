@@ -40,7 +40,7 @@ TextStyleName = Literal[
     "small",
     "o_small",
 ]
-TextTagName = Literal["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]
+TextTagName = Literal["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"]
 ItemParam = Annotated[
     str | None,
     Field(
@@ -130,5 +130,5 @@ TextStylesParam = Annotated[
 ]
 TextTagsParam = Annotated[
     dict[str, TextTagName] | None,
-    Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote)."),
+    Field(description="Optional block text field IDs and HTML block tags (p, h1..h6, blockquote, pre)."),
 ]
