@@ -53,7 +53,7 @@ from .xml import (
 
 ALLOWED_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"})
 STRUCTURAL_LINK_CLASSES = frozenset(
-    {"oe_unremovable", "btn_cta", "nav-link", "o_nav-link_secondary"}
+    {"nav-link", "o_nav-link_secondary"}
 )
 
 
