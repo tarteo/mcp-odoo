@@ -677,9 +677,14 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
             snippet,
             {
                 "text_0": (
-                    '<span class="display-5 o_small fw-medium fst-normal text-reset '
-                    'text-nowrap text-break text-decoration-none bg-primary text-bg-dark '
-                    'text-opacity-75 opacity-50 text-gradient position-fixed">styled</span>'
+                    '<span class="display-5 o_small base-fs fw-medium fst-normal text-reset '
+                    'text-nowrap text-break text-decoration-none text-warning bg-primary text-bg-dark '
+                    'text-o-color-1 bg-200 text-muted mt-3 rounded-circle shadow '
+                    'text-opacity-75 opacity-50 o_animate o_animate_on_hover text-gradient position-fixed">styled</span>'
+                    '<i class="fa fa-check text-o-color-1 bg-o-color-4 me-2 rounded-circle shadow-sm '
+                    'text-warning o_animated_text display-1-fs"></i>'
+                    '<a href="/about" class="btn btn-primary rounded-pill text-o-color-4 mt-3 '
+                    'text-warning text-bg-dark o_animated_text">go</a>'
                 )
             },
             None,
@@ -691,8 +696,10 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         paragraph = snippet.xpath(".//p")[0]
         self.assertEqual(
             serialize_inner_html(paragraph),
-            '<span class="display-5 o_small fw-medium bg-primary text-bg-dark '
-            'text-opacity-75 opacity-50">styled</span>',
+            '<span class="o_small base-fs fw-medium text-o-color-1 bg-200 text-muted '
+            'text-opacity-75 opacity-50 o_animate o_animate_on_hover">styled</span>'
+            '<i class="fa fa-check text-o-color-1 bg-o-color-4 me-2 rounded-circle shadow-sm"></i>'
+            '<a href="/about" class="btn btn-primary rounded-pill text-o-color-4">go</a>',
         )
 
     def test_inline_html_preserves_existing_classes_while_filtering_new_ones(self) -> None:
@@ -1908,21 +1915,21 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         applied = website_api.set_text_classes(
             snippet,
             {
-                "text_0": "text-bg-primary rounded-pill display-3-fs evil-class",
+                "text_0": "bg-o-color-1 text-o-color-4 rounded-pill display-3-fs text-warning text-bg-primary evil-class",
                 "text_1": "",
                 "text_2": "fw-bold",
             },
         )
         self.assertEqual(
             applied["text_0"],
-            "s_number display-1-fs text-center text-bg-primary rounded-pill",
+            "s_number display-1-fs text-center bg-o-color-1 text-o-color-4 rounded-pill",
         )
         self.assertEqual(applied["text_1"], "lead")
         self.assertEqual(applied["text_2"], "fw-bold")
         span_cls = snippet.xpath(".//span")[0].get("class").split()
         self.assertEqual(
             span_cls,
-            ["s_number", "display-1-fs", "text-center", "text-bg-primary", "rounded-pill"],
+            ["s_number", "display-1-fs", "text-center", "bg-o-color-1", "text-o-color-4", "rounded-pill"],
         )
         self.assertEqual(snippet.xpath(".//p")[0].get("class"), "lead")
         self.assertEqual(snippet.xpath(".//h3")[0].get("class"), "fw-bold")
@@ -1932,7 +1939,7 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
         with self.assertRaisesRegex(WebsiteError, "text_classes must not be empty"):
             website_api.set_text_classes(snippet, {})
         with self.assertRaisesRegex(WebsiteError, "unknown text field"):
-            website_api.set_text_classes(snippet, {"text_9": "text-bg-primary"})
+            website_api.set_text_classes(snippet, {"text_9": "bg-o-color-1"})
 
         page = parse_view_arch(
             '<t><div id="wrap">'
@@ -1960,19 +1967,19 @@ class WebsiteSnippetAndThemeTests(unittest.TestCase):
                 0,
                 page_id=21,
                 texts={"text_0": "99%"},
-                text_classes={"text_0": "text-bg-primary fw-bold"},
+                text_classes={"text_0": "bg-o-color-1 fw-bold"},
                 text_styles={"text_0": "display-2"},
             )
         self.assertEqual(
             res["text_classes"],
-            {"text_0": "s_number display-1-fs text-bg-primary fw-bold"},
+            {"text_0": "s_number display-1-fs bg-o-color-1 fw-bold"},
         )
         self.assertEqual(res["text_styles"], {"text_0": "display-2"})
         updated_cls = page.xpath(".//span")[0].get("class").split()
-        self.assertEqual(updated_cls, ["display-2-fs", "fw-bold", "s_number", "text-bg-primary"])
+        self.assertEqual(updated_cls, ["bg-o-color-1", "display-2-fs", "fw-bold", "s_number"])
         updated_field = snippet_descriptions(page)[0]["text_fields"][0]
         self.assertEqual(updated_field["style"], "display-2")
-        self.assertEqual(updated_field["classes"], "fw-bold text-bg-primary")
+        self.assertEqual(updated_field["classes"], "fw-bold bg-o-color-1")
 
     def test_page_record_single_website_cow_prefers_website_specific_copy(self) -> None:
         cow_records = [

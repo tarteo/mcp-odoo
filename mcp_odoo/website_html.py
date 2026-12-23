@@ -61,6 +61,7 @@ _ALLOWED_ANIMATION_CLASSES = frozenset(
         "o_animated_text",
         "o_animate",
         "o_animate_on_scroll",
+        "o_animate_on_hover",
         "o_animate_out",
         "o_animate_both_scroll",
         "o_animate_preview",
@@ -90,54 +91,41 @@ _ALLOWED_ANIMATION_CLASSES = frozenset(
 _ANIMATION_TIME_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)(?:s|ms)$", re.IGNORECASE)
 _ANIMATION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)$")
 _SCROLL_ZONE_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)%?$")
-_ALLOWED_SPAN_CLASSES = frozenset(
+_ALLOWED_COLOR_CLASSES = (
+    frozenset(
+        {
+            "text-o-color-1",
+            "text-o-color-2",
+            "text-o-color-3",
+            "text-o-color-4",
+            "text-o-color-5",
+            "bg-o-color-1",
+            "bg-o-color-2",
+            "bg-o-color-3",
+            "bg-o-color-4",
+            "bg-o-color-5",
+            "text-white",
+            "text-black",
+            "text-muted",
+            "bg-white",
+            "bg-black",
+            "bg-transparent",
+        }
+    )
+    | _ALLOWED_GRAYSCALE_CLASSES
+)
+_ALLOWED_OPACITY_CLASSES = frozenset(
     {
-        "text-o-color-1",
-        "text-o-color-2",
-        "text-o-color-3",
-        "text-o-color-4",
-        "text-o-color-5",
-        "bg-o-color-1",
-        "bg-o-color-2",
-        "bg-o-color-3",
-        "bg-o-color-4",
-        "bg-o-color-5",
-        "text-primary",
-        "text-secondary",
-        "text-success",
-        "text-info",
-        "text-warning",
-        "text-danger",
-        "text-light",
-        "text-dark",
-        "text-white",
-        "text-black",
-        "text-muted",
-        "bg-primary",
-        "bg-secondary",
-        "bg-success",
-        "bg-info",
-        "bg-warning",
-        "bg-danger",
-        "bg-light",
-        "bg-dark",
-        "bg-white",
-        "bg-black",
-        "bg-transparent",
-        "text-bg-primary",
-        "text-bg-secondary",
-        "text-bg-success",
-        "text-bg-info",
-        "text-bg-warning",
-        "text-bg-danger",
-        "text-bg-light",
-        "text-bg-dark",
         "text-opacity-25",
         "text-opacity-50",
         "text-opacity-75",
         "opacity-25",
         "opacity-50",
         "opacity-75",
+    }
+)
+_ALLOWED_TYPOGRAPHY_CLASSES = frozenset(
+    {
         "fw-bold",
         "fw-semibold",
         "fw-normal",
@@ -146,7 +134,6 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "fw-light",
         "fw-lighter",
         "text-uppercase",
-        "text-decoration-none",
         "fs-1",
         "fs-2",
         "fs-3",
@@ -159,29 +146,45 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "h4-fs",
         "h5-fs",
         "h6-fs",
-        "display-1",
-        "display-2",
-        "display-3",
-        "display-4",
-        "display-5",
-        "display-6",
         "display-1-fs",
         "display-2-fs",
         "display-3-fs",
         "display-4-fs",
+        "base-fs",
         "o_small",
         "o_small-fs",
         "small",
-        "lead",
+    }
+)
+_ALLOWED_BOX_DECORATION_CLASSES = frozenset(
+    {
         "rounded",
         "rounded-circle",
         "rounded-pill",
         "shadow",
         "shadow-sm",
-        "o_translate_inline",
     }
-) | _ALLOWED_SPACING_CLASSES | _ALLOWED_GRAYSCALE_CLASSES | _ALLOWED_ANIMATION_CLASSES
-ALLOWED_TEXT_CLASSES = _ALLOWED_SPAN_CLASSES
+)
+_ALLOWED_SPAN_CLASSES = (
+    _ALLOWED_COLOR_CLASSES
+    | _ALLOWED_OPACITY_CLASSES
+    | _ALLOWED_TYPOGRAPHY_CLASSES
+    | _ALLOWED_ANIMATION_CLASSES
+    | frozenset({"o_translate_inline"})
+)
+_ALLOWED_ICON_CLASSES = (
+    _ALLOWED_COLOR_CLASSES
+    | _ALLOWED_OPACITY_CLASSES
+    | _ALLOWED_SPACING_CLASSES
+    | _ALLOWED_BOX_DECORATION_CLASSES
+    | frozenset({"fs-1", "fs-2", "fs-3", "fs-4", "fs-5", "fs-6", "o_translate_inline"})
+)
+ALLOWED_TEXT_CLASSES = (
+    _ALLOWED_SPAN_CLASSES
+    | _ALLOWED_SPACING_CLASSES
+    | _ALLOWED_BOX_DECORATION_CLASSES
+    | frozenset({"text-decoration-none"})
+)
 ALLOWED_LINK_CLASSES = (
     frozenset(
         {
@@ -201,15 +204,17 @@ ALLOWED_LINK_CLASSES = (
             "btn-lg",
             "flat",
             "w-100",
-            "rounded-pill",
-            "rounded-circle",
             "border-0",
             "stretched-link",
             "nav-link",
             "o_nav-link_secondary",
+            "text-decoration-none",
         }
     )
-    | _ALLOWED_SPAN_CLASSES
+    | _ALLOWED_COLOR_CLASSES
+    | _ALLOWED_OPACITY_CLASSES
+    | _ALLOWED_TYPOGRAPHY_CLASSES
+    | _ALLOWED_BOX_DECORATION_CLASSES
 )
 _MAX_HTML_LENGTH = 100_000
 
@@ -306,7 +311,7 @@ def _copy_contents(
             elif tag == "i":
                 classes = filter_classes(
                     child.get("class"),
-                    _ALLOWED_SPAN_CLASSES | preserved.get("i", frozenset()),
+                    _ALLOWED_ICON_CLASSES | preserved.get("i", frozenset()),
                     allow_fa=True,
                 )
                 if classes:
