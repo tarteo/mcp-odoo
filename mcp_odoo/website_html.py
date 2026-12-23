@@ -146,7 +146,6 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "fw-light",
         "fw-lighter",
         "text-uppercase",
-        "text-nowrap",
         "text-decoration-none",
         "fs-1",
         "fs-2",
@@ -179,7 +178,6 @@ _ALLOWED_SPAN_CLASSES = frozenset(
         "rounded-pill",
         "shadow",
         "shadow-sm",
-        "o_force_ltr",
         "o_translate_inline",
     }
 ) | _ALLOWED_SPACING_CLASSES | _ALLOWED_GRAYSCALE_CLASSES | _ALLOWED_ANIMATION_CLASSES
