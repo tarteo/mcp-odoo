@@ -15,6 +15,7 @@
 - Keep Odoo credentials out of version control.
 - Whenever the specification changes, update the README.md accordingly.
 - Use the Odoo source in `odoo/18.0`, `odoo/17.0`, `odoo/16.0` for reference when implementing features or debugging issues.
+- Use `just fetch-odoo <version>` to clone or update Odoo reference sources in `odoo/<version>` and `design-themes/<version>`.
 
 ## Website MCP Tools
 

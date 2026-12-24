@@ -99,6 +99,17 @@ python3.12 -m venv .venv
 .venv/bin/python -m mcp_odoo
 ```
 
+## Odoo reference source
+
+Agents use checked-out Odoo source as reference when implementing features and debugging issues. Clone or update one or more versions with [`just`](https://github.com/casey/just):
+
+```sh
+just fetch-odoo 19.0
+just fetch-odoo 18.0 19.0
+```
+
+Sources are shallow clones of `odoo/odoo` in `odoo/<version>` and `odoo/design-themes` in `design-themes/<version>` (both ignored by git). Existing checkouts are updated to the latest commit of the requested branch; dirty working trees are rejected.
+
 ## Using with Docker
 
 Build the image once:
